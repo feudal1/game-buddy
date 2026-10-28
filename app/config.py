@@ -11,6 +11,10 @@ DEFAULTS: dict[str, Any] = {
     "enabled": True,
     # ts-assistant chat-proxy（工作助手一起启动后就在）
     "chat_url": "http://127.0.0.1:8787/api/chat",
+    # 模型路由：zcode = 智谱 GLM-5.3-Flash（key 在工作助手「AI 模型 Key 设置」页填）
+    "ai_provider": "zcode",
+    # 框选截图后是否弹配文窗；false = 框完直接让 AI 分析
+    "snip_ask_text": False,
     # install_l4d2.py 会写入实际路径
     "state_file": "",
     "hotkeys": {

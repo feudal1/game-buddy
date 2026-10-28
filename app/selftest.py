@@ -18,9 +18,11 @@ from watcher import Watcher, state_summary
 
 class MockProxy(BaseHTTPRequestHandler):
     last_msg = None
+    last_body = None
 
     def do_POST(self):  # noqa: N802
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        MockProxy.last_body = body
         msgs = body["messages"]
         assert msgs[0]["role"] == "system"
         assert body.get("plainCompletion") is True
@@ -127,6 +129,7 @@ def main() -> None:
         brain = BuddyBrain(url, "测试人设", reset_minutes=60)
         r1 = brain.chat("（战况）坦克出现了", w.state)
         assert r1.startswith("收到："), r1
+        assert MockProxy.last_body.get("provider") == "zcode", "默认应带 provider=zcode"
         assert len(brain.history) == 2, brain.history
         r2 = brain.chat("刚才那波帅不帅", w.state)
         assert len(brain.history) == 4

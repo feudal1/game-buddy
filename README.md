@@ -32,7 +32,7 @@ L4D2 本地服 ──(SourceMod 插件, 每2s+事件)──▶ game_buddy_state.
 | 操作 | 效果 |
 |------|------|
 | Ctrl+Alt+G | 呼出输入窗，Enter 发给小悠（主动对话，AI 离线时等恢复后自动重试） |
-| Ctrl+Alt+S | 框选屏幕区域 → 输入配文(可空) → 发给视觉模型（走通义 qwen-vl） |
+| Ctrl+Alt+S | 框选屏幕区域，松开即直接让 AI 分析（想先配文字改 `snip_ask_text: true`） |
 | 拖动字幕 | 移动位置（自动记忆） |
 | 右键字幕 | 收起本条 |
 | 输入 /quit | 退出应用 |
@@ -43,7 +43,9 @@ L4D2 本地服 ──(SourceMod 插件, 每2s+事件)──▶ game_buddy_state.
 
 ## 配置 `app/config.json`（不在 git 里，`app/config.py` 是默认值）
 
+- `ai_provider`：`zcode`（默认）= 智谱 GLM-5.3-Flash，key 在工作助手「AI 模型 Key 设置」页填
 - `hotkeys.input/snip`：两个热键（ctrl/alt/shift/key）
+- `snip_ask_text`：`false`=框选后直接分析；`true`=先弹配文窗
 - `tts.provider`：`auto`(默认) / `gsv`(8790 lite) / `gsvrole`(9880 api_role) / `sapi` / `off`
 - `speak_loop.mode`：`always`=读完接着聊（默认）；`off`=只在战况事件时说话
 - `min_auto_interval_sec`：事件吐槽最小间隔；`context_reset_minutes`：上下文重置周期

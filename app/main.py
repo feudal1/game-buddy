@@ -100,6 +100,7 @@ class BuddyApp:
             self.cfg["chat_url"],
             self.cfg["persona"],
             self.cfg["context_reset_minutes"],
+            provider=self.cfg.get("ai_provider", "zcode"),
         )
         self.speaker = Speaker(self.cfg.get("tts", {}))
 
@@ -309,6 +310,11 @@ class BuddyApp:
         if not got:
             return
         b64, _w, _h = got
+        if not self.cfg.get("snip_ask_text", False):
+            # 框完直接分析，不打字
+            self.show_subtitle("我：（截图）", 8)
+            self.jobs.put(("snip", {"img": b64, "text": ""}))
+            return
         self._snip_pending = b64
         self._show_input(snip_mode=True)
 

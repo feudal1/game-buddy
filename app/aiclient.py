@@ -21,9 +21,11 @@ class AIOnlineError(RuntimeError):
 
 
 class BuddyBrain:
-    def __init__(self, chat_url: str, persona: str, reset_minutes: int = 60):
+    def __init__(self, chat_url: str, persona: str, reset_minutes: int = 60,
+                 provider: str = "zcode"):
         self.chat_url = chat_url
         self.persona = persona
+        self.provider = provider
         self.reset_sec = reset_minutes * 60
         self.history: list[dict] = []
         self._epoch = time.monotonic()
@@ -89,6 +91,8 @@ class BuddyBrain:
                 "noMemoryInject": True,
                 "disableTools": True,
                 "chatSessionKey": "game-buddy",
+                # 模型路由：zcode → 智谱 GLM-5.3-Flash（key 在工作助手设置页填）
+                "provider": self.provider,
             },
             ensure_ascii=False,
         ).encode("utf-8")
