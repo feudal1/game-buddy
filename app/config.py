@@ -20,8 +20,8 @@ DEFAULTS: dict[str, Any] = {
     "hotkeys": {
         # Ctrl+Alt+G：文字主动对话
         "input": {"ctrl": True, "alt": True, "shift": False, "key": "G"},
-        # Ctrl+Alt+S：框选截图 + 配文（走视觉模型）
-        "snip": {"ctrl": True, "alt": True, "shift": False, "key": "S"},
+        # Ctrl+Alt+X：框选截图直接问（S 被常见软件占用，注册会失败）
+        "snip": {"ctrl": True, "alt": True, "shift": False, "key": "X"},
     },
     "subtitle": {
         "font_size": 22,

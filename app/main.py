@@ -58,24 +58,33 @@ def forward_to_running(text: str) -> bool:
         return False
 
 
-def hotkey_loop(hotkeys: dict[int, tuple[int, int]], ui: "queue.Queue") -> None:
-    """hotkeys: {热键id: (mods, vk)}；触发时 ui.put(("hotkey", id))。"""
+def hotkey_loop(hotkeys: dict[int, tuple[int, list[int]]], ui: "queue.Queue") -> None:
+    """hotkeys: {热键id: (mods, [vk 候选列表])}。
+
+    配置的键被其他程序占用（RegisterHotKey 返回失败）时自动试下一个候选，
+    最终生效的键通过 ("hotkey_map", {id: 键字符}) 回报给 GUI。
+    """
     user32 = ctypes.windll.user32
-    registered: list[int] = []
-    for hid, (mods, vk) in hotkeys.items():
-        if user32.RegisterHotKey(None, hid, mods, vk):
-            registered.append(hid)
-        else:
-            log(f"热键 id={hid} mods={mods} vk={vk} 注册失败（被占用？）")
+    registered: dict[int, int] = {}
+    for hid, (mods, vks) in hotkeys.items():
+        for vk in vks:
+            if user32.RegisterHotKey(None, hid, mods, vk):
+                registered[hid] = vk
+                break
+        if hid not in registered:
+            log(f"热键 id={hid} 全部候选键注册失败（都被占用？）")
     if not registered:
         return
+    ui.put(("hotkey_map", {hid: chr(vk) for hid, vk in registered.items()}))
     msg = ctypes.wintypes.MSG()
     try:
         while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) != 0:
             if msg.message == WM_HOTKEY:
-                ui.put(("hotkey", int(msg.wParam)))
+                hid = int(msg.wParam)
+                if hid in registered:
+                    ui.put(("hotkey", hid))
     finally:
-        for hid in registered:
+        for hid, vk in registered.items():
             user32.UnregisterHotKey(None, hid)
 
 
@@ -92,6 +101,7 @@ class BuddyApp:
         self.tts_fail_shown = False
         self._snipping = False
         self._snip_pending: str | None = None  # 待配文的截图 base64
+        self.effective_keys: dict[int, str] = {}  # 实际注册成功的热键 {id: 键字符}
 
         if not self.cfg.get("state_file"):
             log("state_file 未配置（先跑 install_l4d2.py）；仅手动对话可用")
@@ -155,7 +165,8 @@ class BuddyApp:
             self.watcher.start()
             self._loop_mode = loop_mode
 
-        hotkeys: dict[int, tuple[int, int]] = {}
+        hotkeys: dict[int, tuple[int, list[int]]] = {}
+        fallback_letters = "XSBVCDFGHJKLNMPQRTUWYZ"
         for hid, name in ((HK_INPUT, "input"), (HK_SNIP, "snip")):
             hk = self.cfg["hotkeys"][name]
             mods = (
@@ -163,7 +174,11 @@ class BuddyApp:
                 | (MOD_ALT if hk.get("alt") else 0)
                 | (MOD_SHIFT if hk.get("shift") else 0)
             )
-            hotkeys[hid] = (mods, ord(str(hk.get("key", "G")).upper()))
+            primary = str(hk.get("key", "G")).upper()
+            candidates = [ord(primary)] + [
+                ord(c) for c in fallback_letters if c != primary
+            ]
+            hotkeys[hid] = (mods, candidates)
         threading.Thread(target=hotkey_loop, args=(hotkeys, self.ui),
                          daemon=True, name="gb-hotkey").start()
 
@@ -173,8 +188,10 @@ class BuddyApp:
         threading.Thread(target=self._tts_worker, daemon=True, name="gb-tts").start()
 
         self.root.after(80, self._poll_queue)
+        hk_in = self.cfg["hotkeys"]["input"].get("key", "G")
+        hk_sn = self.cfg["hotkeys"]["snip"].get("key", "X")
         self.show_subtitle(
-            opening_text or "陪玩字幕已启动 · Ctrl+Alt+G 说话 · Ctrl+Alt+S 截图问", 8
+            opening_text or f"陪玩字幕已启动 · Ctrl+Alt+{hk_in} 说话 · Ctrl+Alt+{hk_sn} 截图问", 8
         )
 
     # ---------------- 字幕窗 ----------------
@@ -249,7 +266,8 @@ class BuddyApp:
             hint = "截图完成 · 输入配文（可空直接回车）· Esc 丢弃截图 · /quit 退出"
         else:
             hint = "Ctrl+Alt+{} 呼出 · Enter 发送 · Esc 收起 · /quit 退出".format(
-                self.cfg["hotkeys"]["input"].get("key", "G")
+                self._hotkey_char(HK_INPUT, str(
+                    self.cfg["hotkeys"]["input"].get("key", "G")).upper())
             )
         self.hint_label.config(text=hint)
         w, h = 480, 100
@@ -442,6 +460,8 @@ class BuddyApp:
                 kind, payload = self.ui.get_nowait()
                 if kind in ("text", "notice"):
                     self.show_subtitle(payload)
+                elif kind == "hotkey_map":
+                    self._apply_hotkey_map(payload)
                 elif kind == "hotkey":
                     if payload == HK_SNIP:
                         self._start_snip()
@@ -450,6 +470,23 @@ class BuddyApp:
         except queue.Empty:
             pass
         self.root.after(80, self._poll_queue)
+
+    def _apply_hotkey_map(self, mapping: dict[int, str]) -> None:
+        self.effective_keys = dict(mapping)
+        remaps = []
+        for hid, name in ((HK_INPUT, "说话"), (HK_SNIP, "截图")):
+            want = str(self.cfg["hotkeys"][
+                "input" if hid == HK_INPUT else "snip"
+            ].get("key", "")).upper()
+            got = mapping.get(hid, want)
+            if got != want:
+                remaps.append(f"Ctrl+Alt+{want}（{name}）被占用，已改用 Ctrl+Alt+{got}")
+        if remaps:
+            log("；".join(remaps))
+            self.show_subtitle("；".join(remaps), 12)
+
+    def _hotkey_char(self, hid: int, default: str) -> str:
+        return self.effective_keys.get(hid, default)
 
     def run(self) -> None:
         self.root.mainloop()
