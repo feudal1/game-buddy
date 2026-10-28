@@ -20,6 +20,26 @@ class AIOnlineError(RuntimeError):
     """chat-proxy 不在线 / 请求失败。"""
 
 
+def split_reply(reply: str) -> tuple[str, str]:
+    """拆双语回复 → (中文字幕, 日语朗读)。
+
+    约定格式：第一行中文，第二行以「日：」或「日:」开头。
+    没有日语行时返回 (全文, "")。
+    """
+    lines = [ln.strip() for ln in (reply or "").strip().splitlines() if ln.strip()]
+    ja = ""
+    zh_lines = []
+    for ln in lines:
+        if ln.startswith(("日：", "日:", "日 ")) and not ja:
+            ja = ln[2:].strip()
+        else:
+            if ln.startswith(("中：", "中:")):
+                ln = ln[2:].strip()
+            zh_lines.append(ln)
+    zh = " ".join(zh_lines).strip()
+    return (zh or reply.strip(), ja)
+
+
 class BuddyBrain:
     def __init__(self, chat_url: str, persona: str, reset_minutes: int = 60,
                  provider: str = "zcode"):
@@ -38,10 +58,20 @@ class BuddyBrain:
     def _system(self, state: dict | None) -> str:
         base = (
             f"{self.persona}\n"
-            "输出规矩：最多两句话，纯中文口语，无 markdown 无表情包无列表。"
+            "输出固定两行：第一行中文字幕（一两句口语）；"
+            "第二行以「日：」开头，是第一行内容的自然日语口语（供天津风语音朗读，短句）。"
+            "两行意思一致。不要 markdown、不要括号注释。"
         )
         if state:
-            base += f"\n\n[实时战况] {state_summary(state)}"
+            from mhw_reader import mhw_state_summary
+            from watcher import state_summary
+
+            summary = (
+                mhw_state_summary(state)
+                if state.get("game") == "mhw"
+                else state_summary(state)
+            )
+            base += f"\n\n[实时战况] {summary}"
         return base
 
     def chat(

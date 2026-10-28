@@ -2,26 +2,34 @@
 这是连麦循环的节拍器（读完→读战况→继续说）。
 
 provider：
-  auto    先试 gsv（gsv-tts-lite /speak，服务端本机播放、阻塞到播完），
-          再试 gsvrole（GPT-SoVITS api_role /ttsrole，拿 wav 自己播），
-          最后 Windows SAPI（PowerShell System.Speech，零依赖兜底）
+  auto    依次试 gsvinfer → gsv（gsv-tts-lite /speak）→ gsvrole（api_role /ttsrole）
+          → sapi（Windows SAPI，零依赖兜底）
+  gsvinfer  py -3.12 子进程跑天津风 GSV 微调模型（tts_gsv_worker.py，
+            配方同 phil_video/tts_batch.py），模型常驻、winsound 同步播放
   gsv / gsvrole / sapi / off   指定单个
 """
 from __future__ import annotations
 
+import json
+import queue
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.parse
 import urllib.request
 from pathlib import Path
 
+APP_DIR = Path(__file__).resolve().parent
+READY_TIMEOUT_SEC = 240   # 首次模型加载（CPU）较慢
+REPLY_TIMEOUT_SEC = 300   # 单句合成+播放上限
+
 
 def _log(msg: str) -> None:
     line = f"[{time.strftime('%H:%M:%S')}] [tts] {msg}\n"
     try:
-        with Path(__file__).with_name("game_buddy.log").open("a", encoding="utf-8") as f:
+        with (APP_DIR / "game_buddy.log").open("a", encoding="utf-8") as f:
             f.write(line)
     except OSError:
         pass
@@ -31,6 +39,8 @@ class Speaker:
     def __init__(self, cfg: dict):
         self.cfg = cfg or {}
         self._working: str | None = None  # 本会话已验证可用的 provider
+        self._gsv_lock = threading.Lock()
+        self._gsv: dict = {}  # {proc, events}
 
     # ------------------------------------------------------------------
 
@@ -38,13 +48,13 @@ class Speaker:
         """阻塞直到播完。返回是否成功发声。"""
         text = (text or "").strip()
         if not text:
-            return True
+            return False
         provider = self.cfg.get("provider", "auto")
         if provider == "off":
             return False
 
         if provider == "auto":
-            order = [p for p in (self._working, "gsv", "gsvrole", "sapi") if p]
+            order = [p for p in (self._working, "gsvinfer", "gsv", "gsvrole", "sapi") if p]
             seen: set[str] = set()
             order = [p for p in order if not (p in seen or seen.add(p))]
         else:
@@ -59,15 +69,120 @@ class Speaker:
                 return True
             except Exception as e:  # noqa: BLE001
                 last_err = f"{p}: {e}"
-                _log(f"{last_err}，试下一个")
-        _log(f"全部 TTS 失败（{last_err}）")
+                _log(f"{last_err[:200]}，试下一个")
+        _log(f"全部 TTS 失败（{last_err[:200]}）")
         return False
+
+    # ------------------------------------------------------------------
+    # 天津风 GSV 推理子进程（py -3.12）
+
+    def _ensure_gsv_worker(self) -> dict:
+        st = self._gsv
+        if st and st["proc"].poll() is None and st["ready"].is_set():
+            return st
+        with self._gsv_lock:
+            st = self._gsv
+            if st and st["proc"].poll() is None and st["ready"].is_set():
+                return st
+            if st:
+                self._kill_gsv_worker()
+            gi = self.cfg.get("gsv_infer") or {}
+            params = {
+                "gpt_model": gi.get("gpt_model", ""),
+                "sovits_model": gi.get("sovits_model", ""),
+                "spk_audio": gi.get("spk_audio", ""),
+                "prompt_audio": gi.get("prompt_audio", ""),
+                "prompt_text": gi.get("prompt_text", "いい風ね。"),
+            }
+            if not params["gpt_model"] or not params["spk_audio"]:
+                raise RuntimeError("gsv_infer 配置缺 gpt_model/spk_audio")
+            with tempfile.NamedTemporaryFile(
+                "w", encoding="utf-8", suffix=".json", delete=False
+            ) as f:
+                json.dump(params, f, ensure_ascii=False)
+                params_file = f.name
+
+            cmd = list(gi.get("python_cmd") or ["py", "-3.12"]) + [
+                str(APP_DIR / "tts_gsv_worker.py"), params_file,
+            ]
+            _log(f"拉起 GSV 推理子进程: {' '.join(cmd)}")
+            proc = subprocess.Popen(
+                cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT, text=True, encoding="utf-8",
+                creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
+            )
+            events: "queue.Queue[dict]" = queue.Queue()
+            st = {"proc": proc, "events": events, "ready": threading.Event(),
+                  "params_file": params_file}
+            self._gsv = st
+
+            def _reader():
+                assert proc.stdout is not None
+                for ln in proc.stdout:
+                    ln = ln.strip()
+                    if not ln:
+                        continue
+                    try:
+                        ev = json.loads(ln)
+                    except ValueError:
+                        _log(f"GSV 子进程输出(非JSON): {ln[:160]}")
+                        continue
+                    if ev.get("event") == "ready":
+                        st["ready"].set()
+                        _log(f"GSV 子进程就绪（加载 {ev.get('load_sec')}s）")
+                    events.put(ev)
+                st["ready"].set()  # 进程退出也解除等待，后续调用会因 poll() 重建
+                events.put({"event": "err", "message": "GSV 子进程已退出"})
+
+            threading.Thread(target=_reader, daemon=True, name="gb-gsv-reader").start()
+
+            if not st["ready"].wait(READY_TIMEOUT_SEC):
+                raise RuntimeError("GSV 模型加载超时")
+            if proc.poll() is not None:
+                raise RuntimeError("GSV 子进程启动即退出")
+            return st
+
+    def _kill_gsv_worker(self) -> None:
+        st = self._gsv
+        if not st:
+            return
+        try:
+            if st["proc"].poll() is None:
+                st["proc"].kill()
+        except OSError:
+            pass
+        try:
+            Path(st.get("params_file", "")).unlink(missing_ok=True)
+        except (OSError, ValueError):
+            pass
+        self._gsv = {}
+
+    def _speak_gsvinfer(self, text: str) -> None:
+        st = self._ensure_gsv_worker()
+        proc = st["proc"]
+        if proc.poll() is not None:
+            raise RuntimeError("GSV 子进程已死")
+        assert proc.stdin is not None
+        proc.stdin.write(json.dumps({"text": text}, ensure_ascii=False) + "\n")
+        proc.stdin.flush()
+        deadline = time.time() + REPLY_TIMEOUT_SEC
+        while time.time() < deadline:
+            try:
+                ev = st["events"].get(timeout=max(1.0, deadline - time.time()))
+            except queue.Empty:
+                break
+            if ev.get("event") == "done":
+                return
+            if ev.get("event") == "err":
+                raise RuntimeError(str(ev.get("message", ""))[:160])
+            # ready 等其他事件忽略
+        raise RuntimeError("GSV 合成/播放超时")
 
     # ------------------------------------------------------------------
     # gsv-tts-lite（python-tools 常驻推理服务）：POST /speak，服务端播完才返回
 
     def _speak_gsv(self, text: str) -> None:
-        url = self.cfg.get("gsv_url", "http://127.0.0.1:8790").rstrip("/") + "/speak"
+        url = self.cfg.get("gsv_url", "http://127.0.0.1:8791").rstrip("/") + "/speak"
         body = urllib.parse.urlencode({"text": text}).encode("utf-8")
         req = urllib.request.Request(url, data=body, method="POST")
         with urllib.request.urlopen(req, timeout=600) as r:
@@ -89,7 +204,6 @@ class Speaker:
         wav = raw
         if "json" in ct:
             import base64
-            import json
 
             obj = json.loads(raw.decode("utf-8"))
             audio = obj.get("audio")
@@ -100,7 +214,7 @@ class Speaker:
 
         winsound.PlaySound(wav, winsound.SND_MEMORY)  # 同步：播完才返回
 
-    # Windows SAPI（PowerShell，零依赖，读中文系统音色）
+    # Windows SAPI（PowerShell，零依赖，读中文/英文系统音色）
     def _speak_sapi(self, text: str) -> None:
         with tempfile.NamedTemporaryFile(
             "w", encoding="utf-8-sig", suffix=".txt", delete=False

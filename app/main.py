@@ -26,7 +26,7 @@ import time
 from pathlib import Path
 
 import config as cfgmod
-from aiclient import AIOnlineError, BuddyBrain
+from aiclient import AIOnlineError, BuddyBrain, split_reply
 from tts import Speaker
 from watcher import Watcher
 
@@ -130,6 +130,8 @@ class BuddyApp:
         self.canvas.pack()
         self._hide_job = None
         self._drag_xy = None
+        self._sub_seq = 0
+        self._cur_sub_id: int | None = None
 
         self.canvas.bind("<ButtonPress-1>", self._on_drag_start)
         self.canvas.bind("<B1-Motion>", self._on_drag_move)
@@ -154,16 +156,29 @@ class BuddyApp:
 
         # ---- 线程 ----
         self.watcher: Watcher | None = None
+        self.mhw = None
+        loop_mode = (self.cfg.get("speak_loop") or {}).get("mode", "always")
+        self._loop_mode = loop_mode
         if self.cfg.get("state_file"):
-            loop_mode = (self.cfg.get("speak_loop") or {}).get("mode", "always")
             self.watcher = Watcher(
                 self.cfg["state_file"],
                 on_events=lambda phrases, st: self.jobs.put(("auto", phrases)),
                 on_online=self._on_game_online,
-                on_offline=lambda: self.ui.put(("notice", "已断开游戏")),
+                on_offline=lambda: None,  # 退出游戏不提示，安静下线
             )
             self.watcher.start()
-            self._loop_mode = loop_mode
+        if self.cfg.get("mhw", {}).get("enabled", True):
+            try:
+                from mhw_reader import MhwWatcher
+
+                self.mhw = MhwWatcher(
+                    on_events=lambda phrases, st: self.jobs.put(("auto", phrases)),
+                    on_online=self._on_mhw_online,
+                    on_offline=lambda: None,  # 退出游戏不提示
+                )
+                self.mhw.start()
+            except Exception as e:  # noqa: BLE001
+                log(f"MHW 监控不可用: {e}")
 
         hotkeys: dict[int, tuple[int, list[int]]] = {}
         fallback_letters = "XSBVCDFGHJKLNMPQRTUWYZ"
@@ -196,7 +211,8 @@ class BuddyApp:
 
     # ---------------- 字幕窗 ----------------
 
-    def show_subtitle(self, text: str, seconds: float | None = None) -> None:
+    def show_subtitle(self, text: str, seconds: float | None = None,
+                      sub_id: int | None = None, wait_voice: bool = False) -> None:
         if not text:
             return
         c = self.canvas
@@ -223,9 +239,28 @@ class BuddyApp:
         self.root.deiconify()
         self.root.lift()
 
+        self._cur_sub_id = sub_id
         if self._hide_job:
             self.root.after_cancel(self._hide_job)
-        show_sec = seconds if seconds is not None else sub.get("show_seconds", 30)
+            self._hide_job = None
+        # 等语音读完后由 sub_hide 关闭；其余按 show_seconds 定时收起
+        if not wait_voice:
+            show_sec = seconds if seconds is not None else sub.get("show_seconds", 30)
+            self._hide_job = self.root.after(int(show_sec * 1000), self.hide_subtitle)
+
+    def _hide_subtitle_if(self, sub_id: int | None) -> None:
+        """只关当前显示的就是这条的字幕（语音读完回调用）。"""
+        if sub_id is not None and self._cur_sub_id != sub_id:
+            return
+        self.hide_subtitle()
+
+    def _arm_subtitle_timer_if(self, sub_id: int | None) -> None:
+        """语音失败的兜底：给还在显示的这条字幕开定时收起。"""
+        if sub_id is not None and self._cur_sub_id != sub_id:
+            return
+        if self._hide_job:
+            return
+        show_sec = float(self.cfg["subtitle"].get("show_seconds", 30))
         self._hide_job = self.root.after(int(show_sec * 1000), self.hide_subtitle)
 
     def hide_subtitle(self) -> None:
@@ -255,6 +290,11 @@ class BuddyApp:
         self.ui.put(("notice", "🎮 求生之路2 · 数据已连接"))
         if getattr(self, "_loop_mode", "always") == "always":
             self.jobs.put(("voice_done", None))  # 连麦模式开场
+
+    def _on_mhw_online(self) -> None:
+        self.ui.put(("notice", "🎮 怪物猎人：世界 · 数据已连接"))
+        if getattr(self, "_loop_mode", "always") == "always":
+            self.jobs.put(("voice_done", None))
 
     def _toggle_input(self) -> None:
         self._show_input(snip_mode=False)
@@ -391,11 +431,16 @@ class BuddyApp:
         return "（接着聊）结合最新战况自然接一两句，别重复刚才说过的内容"
 
     def _game_online(self) -> bool:
+        if self.mhw is not None and self.mhw.is_online():
+            return True
         return self.watcher is not None and self.watcher.is_online()
 
     def _snapshot(self) -> dict | None:
-        w = self.watcher
-        return dict(w.state) if w and w.state else None
+        # MHW 与 L4D2 同时在跑时优先有状态的那个（一般只会开一个游戏）
+        for w in (self.mhw, self.watcher):
+            if w is not None and w.is_online() and getattr(w, "state", None):
+                return dict(w.state)
+        return None
 
     def _call(self, text: str, manual: bool,
               images: list[str] | None = None, requeue_on_fail: bool = False) -> None:
@@ -411,22 +456,31 @@ class BuddyApp:
                 self.last_auto = time.time()  # 走 auto 节流，稍后再试
             return
         self.ai_offline_shown = False
-        self.ui.put(("text", f"小悠：{reply}"))
-        self.speak_q.put(reply)
+        zh, ja = split_reply(reply)
+        self._sub_seq += 1
+        sub_id = self._sub_seq
+        # 字幕=中文，语音=日语（天津风）；字幕等语音读完才关
+        self.ui.put(("text", {"text": f"小悠：{zh}", "sub_id": sub_id,
+                              "wait_voice": bool(ja)}))
+        self.speak_q.put((sub_id, ja))
 
     # ---------------- TTS 线程：读完才算完 ----------------
 
     def _tts_worker(self) -> None:
         while True:
-            text = self.speak_q.get()
-            if not text:
-                continue
-            spoken = self.speaker.speak(text)
-            if not spoken and not self.tts_fail_shown:
+            sub_id, text = self.speak_q.get()
+            spoken = bool(text) and self.speaker.speak(text)
+            if not spoken and text and not self.tts_fail_shown:
                 self.tts_fail_shown = True
                 self.ui.put(("notice", "（语音不可用，仅字幕模式）"))
-            # 读完了 → 通知连麦循环读取最新战况继续生成
-            self.jobs.put(("voice_done", None))
+            if spoken:
+                # 读完了 → 关这条字幕，并通知连麦循环读取最新战况继续生成
+                self.ui.put(("sub_hide", sub_id))
+                self.jobs.put(("voice_done", None))
+            else:
+                # 没声音（无日语行/TTS 失败）：字幕转定时收起，循环也继续
+                self.ui.put(("sub_timer", sub_id))
+                self.jobs.put(("voice_done", None))
 
     # ---------------- 外部推送 ----------------
 
@@ -458,8 +512,20 @@ class BuddyApp:
         try:
             while True:
                 kind, payload = self.ui.get_nowait()
-                if kind in ("text", "notice"):
+                if kind == "text":
+                    info = payload if isinstance(payload, dict) else {"text": str(payload)}
+                    self.show_subtitle(
+                        info.get("text", ""),
+                        seconds=info.get("seconds"),
+                        sub_id=info.get("sub_id"),
+                        wait_voice=bool(info.get("wait_voice")),
+                    )
+                elif kind == "notice":
                     self.show_subtitle(payload)
+                elif kind == "sub_hide":
+                    self._hide_subtitle_if(payload)
+                elif kind == "sub_timer":
+                    self._arm_subtitle_timer_if(payload)
                 elif kind == "hotkey_map":
                     self._apply_hotkey_map(payload)
                 elif kind == "hotkey":

@@ -12,7 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from aiclient import AIOnlineError, BuddyBrain
+from aiclient import AIOnlineError, BuddyBrain, split_reply
 from watcher import Watcher, state_summary
 
 
@@ -155,6 +155,40 @@ def main() -> None:
         from tts import Speaker
 
         assert Speaker({"provider": "off"}).speak("测试") is False
+
+        # 3.7) 双语回复拆分：第一行中文，第二行「日：」日语
+        zh, ja = split_reply("这波打得太帅了\n日：今のは決まったね、すごいよ。")
+        assert zh == "这波打得太帅了" and "決まった" in ja, (zh, ja)
+        zh, ja = split_reply("中：稳住别浪\n日：落ち着いて、調子に乗らないで。")
+        assert zh == "稳住别浪" and ja.startswith("落ち着いて"), (zh, ja)
+        zh, ja = split_reply("没有日语行的回复")
+        assert zh == "没有日语行的回复" and ja == "", (zh, ja)
+
+        # 3.8) MHW AOB 引擎：通配 + RIP 相对寻址解析（合成字节验证）
+        from mhw_reader import aob_search
+        import struct as _struct
+
+        aob = "48 8B 05 ?? ?? ?? ?? 48 8B 88"
+        disp = 0x00123456
+        needle = bytes.fromhex("488B05") + _struct.pack("<i", disp) + bytes.fromhex("488B88")
+        hay = b"\x90" * 100 + needle + b"\xCC" * 50
+        off = aob_search(hay, aob)
+        assert off == 100, off
+        got = _struct.unpack_from("<i", hay, off + 3)[0]
+        target = off + 3 + 4 + got  # RIP 相对目标
+        assert target == 100 + 7 + disp
+
+        # 3.9) MHW 状态摘要
+        from mhw_reader import mhw_state_summary
+
+        s = mhw_state_summary({
+            "session_slain": 2,
+            "monsters": [
+                {"em": "em/em105_00", "hp": 3000.0, "max_hp": 12000.0},
+                {"em": "em/em107_01", "hp": 0.0, "max_hp": 9000.0},
+            ],
+        })
+        assert "已讨伐:2只" in s and "25%" in s and "已讨伐" in s, s
 
         # AI 不在线
         brain_dead = BuddyBrain("http://127.0.0.1:1/api/chat", "x")

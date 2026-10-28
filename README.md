@@ -1,19 +1,23 @@
-# game-buddy — L4D2 实时战况陪玩字幕（无 Electron）
+# game-buddy — 游戏陪玩字幕（L4D2 + 怪猎世界，无 Electron）
 
-求生之路2 桌面陪玩：SourceMod 插件把杀敌/血量/章节等实时状态写成 JSON，
-Python(tkinter) 桌面字幕条读取后喂给工作助手 chat-proxy 的大模型，
-小悠每段话 TTS 朗读，读完自动读最新战况继续聊（连麦模式）。
+双游戏桌面陪玩：
+- **求生之路2**：SourceMod 插件把杀敌/血量/章节等实时状态写成 JSON（事件级，精确）
+- **怪猎世界（MHW）**：ctypes 只读进程内存（无注入），特征码来自 HunterPie/longinus，
+  实时读大型怪物血量/耐力/讨伐数；游戏开着自动连接
+- AI（GLM-5.3-Flash，经工作助手 chat-proxy）每段回复**中文字幕 + 日语朗读**（天津风
+  GPT-SoVITS 微调，配方同 phil_video/tts_batch.py），**语音读完字幕才关**，读完自动读
+  最新战况继续聊（连麦模式）
 
 ```
-L4D2 本地服 ──(SourceMod 插件, 每2s+事件)──▶ game_buddy_state.json
-                                                   │ app/watcher.py 轮询
-                                                   ▼
-                 app/main.py ──▶ chat-proxy /api/chat (ts-assistant:8787)
-                  │  字幕条(金色描边,可拖动)          ├─ 纯文本 → DeepSeek
-                  │  Ctrl+Alt+G 文字对话             └─ 带截图 → 通义 qwen-vl
-                  │  Ctrl+Alt+S 框选截图+配文
-                  └─ app/tts.py 朗读(GSV-lite→GSV api_role→SAPI 自动兜底)
-                     读完 → 读战况 → 继续说（speak_loop，游戏下线即停）
+L4D2 本地服 ──(SourceMod 插件, 每2s+事件)──▶ game_buddy_state.json ─┐
+                                                                   │+ MHW 进程内存(只读)
+                                                                   ▼
+                 app/main.py ──▶ chat-proxy /api/chat (provider=zcode → GLM-5.3-Flash)
+                  │  字幕条: 中文行, 可拖动, 读完才关                  ↳ 两行输出: 中文+日：
+                  │  Ctrl+Alt+G 文字对话（被占用自动换键）              ↓
+                  │  Ctrl+Alt+B 框选截图直接问图(多模态)          app/tts_gsv_worker.py
+                  └─ app/tts.py ────────────────────────────▶ (py -3.12, 天津风 GSV)
+                     winsound/GSV-lite/api_role/SAPI 自动兜底    读完→voice_done→继续
 ```
 
 ## 安装（一次性）

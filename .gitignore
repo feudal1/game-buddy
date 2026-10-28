@@ -5,3 +5,4 @@ app/config.json
 app/smoke.out
 *.smx
 app/diag.out
+*.out

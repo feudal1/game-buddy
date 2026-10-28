@@ -33,15 +33,26 @@ DEFAULTS: dict[str, Any] = {
     "min_auto_interval_sec": 90,
     # 对话上下文多久重置一次（分钟）；战况数字每次现拼，重置不影响
     "context_reset_minutes": 60,
-    # TTS：见 app/tts.py。auto = gsv-lite(8790) → GPT-SoVITS api_role(9880) → SAPI 兜底
+    # TTS：见 app/tts.py。auto = 天津风GSV推理子进程 → gsv-lite(8791) → api_role(9880) → SAPI 兜底
+    # gsv_infer 配方同 phil_video/tts_batch.py（GPT e10 微调 + ProPlus 底模 + 短提示防截尾）
     "tts": {
         "provider": "auto",
-        "gsv_url": "http://127.0.0.1:8790",
+        "gsv_infer": {
+            "python_cmd": ["py", "-3.12"],
+            "gpt_model": "E:/code/python-tools/ptools/tts/amatsukaze_ckpt/amatsukaze-e10.ckpt",
+            "sovits_model": "~/.cache/gsv/s2Gv2ProPlus.pth",
+            "spk_audio": "E:/code/python-tools/ptools/tts/181-Intro.mp3",
+            "prompt_audio": "E:/code/python-tools/ptools/tts/181-Sec1.mp3",
+            "prompt_text": "いい風ね。",
+        },
+        "gsv_url": "http://127.0.0.1:8791",
         "gsv_role_url": "http://127.0.0.1:9880",
         "gsv_role": "mika",
         "gsv_text_lang": "zh",
         "rate": 0,
     },
+    # 怪物猎人：世界（MHW）实时数据：ctypes 读内存，特征码来自 HunterPie/longinus
+    "mhw": {"enabled": True, "poll_sec": 2.0},
     # 连麦循环：小悠每段话读完后，读最新战况继续说，直到游戏下线
     # mode: always = 一直接着说；off = 只在战况事件时说话
     "speak_loop": {"mode": "always", "min_gap_sec": 18},
