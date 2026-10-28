@@ -4,3 +4,4 @@ app/game_buddy.log
 app/config.json
 app/smoke.out
 *.smx
+app/diag.out
