@@ -1,0 +1,76 @@
+"""game-buddy 配置：默认值 + app/config.json 合并。"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+CONFIG_PATH = Path(__file__).with_name("config.json")
+
+DEFAULTS: dict[str, Any] = {
+    "enabled": True,
+    # ts-assistant chat-proxy（工作助手一起启动后就在）
+    "chat_url": "http://127.0.0.1:8787/api/chat",
+    # install_l4d2.py 会写入实际路径
+    "state_file": "",
+    "hotkeys": {
+        # Ctrl+Alt+G：文字主动对话
+        "input": {"ctrl": True, "alt": True, "shift": False, "key": "G"},
+        # Ctrl+Alt+S：框选截图 + 配文（走视觉模型）
+        "snip": {"ctrl": True, "alt": True, "shift": False, "key": "S"},
+    },
+    "subtitle": {
+        "font_size": 22,
+        "show_seconds": 30,
+        "x": None,  # None = 底部居中，拖动后记忆
+        "y": None,
+    },
+    # 事件触发的自动吐槽最小间隔（秒）；主动说话（热键）不受限
+    "min_auto_interval_sec": 90,
+    # 对话上下文多久重置一次（分钟）；战况数字每次现拼，重置不影响
+    "context_reset_minutes": 60,
+    # TTS：见 app/tts.py。auto = gsv-lite(8790) → GPT-SoVITS api_role(9880) → SAPI 兜底
+    "tts": {
+        "provider": "auto",
+        "gsv_url": "http://127.0.0.1:8790",
+        "gsv_role_url": "http://127.0.0.1:9880",
+        "gsv_role": "mika",
+        "gsv_text_lang": "zh",
+        "rate": 0,
+    },
+    # 连麦循环：小悠每段话读完后，读最新战况继续说，直到游戏下线
+    # mode: always = 一直接着说；off = 只在战况事件时说话
+    "speak_loop": {"mode": "always", "min_gap_sec": 18},
+    "persona": (
+        "你是用户耳机里的求生之路2陪玩搭档「小悠」，你能看到实时战况数据，"
+        "你的每句话都会被直接朗读出来。"
+        "规矩：中文口语，像熟人连麦；每次只说一两句短句；别复述数字别列清单；"
+        "别用书面语、括号注释、引号和 markdown；该吐槽吐槽、该紧张紧张；"
+        "用户主动说话时优先回应用户本人。"
+    ),
+}
+
+
+def load() -> dict[str, Any]:
+    cfg = json.loads(json.dumps(DEFAULTS))  # 深拷贝默认值
+    user: dict[str, Any] = {}
+    if CONFIG_PATH.exists():
+        try:
+            user = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+        except Exception:
+            user = {}
+    for k, v in user.items():
+        if isinstance(v, dict) and isinstance(cfg.get(k), dict):
+            cfg[k].update(v)
+        else:
+            cfg[k] = v
+    # 旧版单热键字段 → hotkeys.input
+    if "hotkey" in user and "input" not in (user.get("hotkeys") or {}):
+        cfg["hotkeys"]["input"] = {**DEFAULTS["hotkeys"]["input"], **user["hotkey"]}
+    return cfg
+
+
+def save(cfg: dict[str, Any]) -> None:
+    CONFIG_PATH.write_text(
+        json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8"
+    )

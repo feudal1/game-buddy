@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+app/game_buddy.log
+app/config.json
+app/smoke.out
+*.smx

@@ -1,0 +1,109 @@
+"""陪玩 AI 客户端：走工作助手 chat-proxy 的 /api/chat（plainCompletion 单轮）。
+
+上下文策略：
+  - history 只保留最近 N 条，且每 context_reset_minutes 分钟整体清空（用户要求的
+    「一个小时重置一次上下文」）；战况数字每次调用都由状态文件现拼进 system，
+    所以重置后小悠依然「记得」今晚杀了多少怪。
+"""
+from __future__ import annotations
+
+import json
+import time
+import urllib.request
+
+from watcher import state_summary
+
+HISTORY_KEEP = 12  # 重置前最多带多少条历史（user+assistant 合计）
+
+
+class AIOnlineError(RuntimeError):
+    """chat-proxy 不在线 / 请求失败。"""
+
+
+class BuddyBrain:
+    def __init__(self, chat_url: str, persona: str, reset_minutes: int = 60):
+        self.chat_url = chat_url
+        self.persona = persona
+        self.reset_sec = reset_minutes * 60
+        self.history: list[dict] = []
+        self._epoch = time.monotonic()
+
+    def _maybe_reset(self) -> None:
+        if time.monotonic() - self._epoch >= self.reset_sec:
+            self.history.clear()
+            self._epoch = time.monotonic()
+
+    def _system(self, state: dict | None) -> str:
+        base = (
+            f"{self.persona}\n"
+            "输出规矩：最多两句话，纯中文口语，无 markdown 无表情包无列表。"
+        )
+        if state:
+            base += f"\n\n[实时战况] {state_summary(state)}"
+        return base
+
+    def chat(
+        self,
+        user_text: str,
+        state: dict | None = None,
+        images: list[str] | None = None,
+    ) -> str:
+        """发一轮对话，返回回复文本；失败抛 AIOnlineError。
+
+        images: JPEG base64 列表（框选截图）。带图时 chat-proxy 自动路由到
+        通义 qwen-vl（OpenAI 兼容 content 数组）。
+        """
+        self._maybe_reset()
+        if images:
+            user_msg: dict = {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": user_text or "（截图）看看现在什么情况"},
+                ]
+                + [
+                    {
+                        "type": "image_url",
+                        "image_url": {"url": f"data:image/jpeg;base64,{b}"},
+                    }
+                    for b in images
+                ],
+            }
+        else:
+            user_msg = {"role": "user", "content": user_text}
+        messages = (
+            [{"role": "system", "content": self._system(state)}]
+            + self.history[-HISTORY_KEEP:]
+            + [user_msg]
+        )
+        reply = self._request(messages)
+        self.history.append(user_msg)
+        self.history.append({"role": "assistant", "content": reply})
+        return reply
+
+    def _request(self, messages: list[dict]) -> str:
+        payload = json.dumps(
+            {
+                "messages": messages,
+                # 关掉 chat-proxy 的 Agent 工具循环 / 记忆注入：只要单轮闲聊
+                "plainCompletion": True,
+                "noMemoryInject": True,
+                "disableTools": True,
+                "chatSessionKey": "game-buddy",
+            },
+            ensure_ascii=False,
+        ).encode("utf-8")
+        req = urllib.request.Request(
+            self.chat_url,
+            data=payload,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=90) as r:
+                data = json.loads(r.read().decode("utf-8"))
+        except Exception as e:  # noqa: BLE001
+            raise AIOnlineError(f"chat-proxy 请求失败: {e}") from e
+        reply = (data.get("reply") or "").strip()
+        if not reply:
+            raise AIOnlineError(f"chat-proxy 回复为空: {str(data)[:200]}")
+        return reply

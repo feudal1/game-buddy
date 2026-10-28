@@ -1,0 +1,470 @@
+"""game-buddy 桌面陪玩字幕（纯 tkinter + winsound，无 Electron）。
+
+- 字幕条：置顶透明窗，金色描边字（沿用 KiraAI desktop_subtitle 的样式），可拖动，
+  右键收起本条；新内容自动弹出，N 秒后自动隐藏
+- Ctrl+Alt+G：文字主动对话（全局热键呼出输入窗，Enter 发送，Esc 收起）
+- Ctrl+Alt+S：框选截图 + 配文，发给视觉模型（通义 qwen-vl，经 chat-proxy）
+- TTS：小悠每段话朗读出来（GSV-lite → GPT-SoVITS api_role → SAPI 自动兜底）
+- 连麦循环：每段话读完 → 读最新战况 → 继续说，直到游戏下线（speak_loop 配置）
+- AI：工作助手 chat-proxy /api/chat（plainCompletion），上下文每小时重置
+- 单实例：127.0.0.1:8796；其他程序往这个口发 UTF-8 文本即可推字幕
+  （JSON {"cmd":"show","text":"..."} 或纯文本）
+
+用法：pythonw app/main.py          控制台静默常驻
+      pythonw app/main.py 开头语    已有实例时把开头语推送过去
+"""
+from __future__ import annotations
+
+import ctypes
+import ctypes.wintypes
+import json
+import queue
+import socket
+import sys
+import threading
+import time
+from pathlib import Path
+
+import config as cfgmod
+from aiclient import AIOnlineError, BuddyBrain
+from tts import Speaker
+from watcher import Watcher
+
+GB_PORT = 8796
+BG = "black"          # 透明色键
+FILL = "#FFD54A"      # 歌词金黄
+OUTLINE = "#101010"
+MAX_WIDTH = 900
+MOD_ALT, MOD_CONTROL, MOD_SHIFT = 0x1, 0x2, 0x4
+WM_HOTKEY = 0x0312
+HK_INPUT, HK_SNIP = 1, 2
+
+
+def log(msg: str) -> None:
+    line = f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {msg}\n"
+    try:
+        with Path(__file__).with_name("game_buddy.log").open("a", encoding="utf-8") as f:
+            f.write(line)
+    except OSError:
+        pass
+
+
+def forward_to_running(text: str) -> bool:
+    try:
+        with socket.create_connection(("127.0.0.1", GB_PORT), timeout=1) as s:
+            s.sendall(text.encode("utf-8"))
+        return True
+    except OSError:
+        return False
+
+
+def hotkey_loop(hotkeys: dict[int, tuple[int, int]], ui: "queue.Queue") -> None:
+    """hotkeys: {热键id: (mods, vk)}；触发时 ui.put(("hotkey", id))。"""
+    user32 = ctypes.windll.user32
+    registered: list[int] = []
+    for hid, (mods, vk) in hotkeys.items():
+        if user32.RegisterHotKey(None, hid, mods, vk):
+            registered.append(hid)
+        else:
+            log(f"热键 id={hid} mods={mods} vk={vk} 注册失败（被占用？）")
+    if not registered:
+        return
+    msg = ctypes.wintypes.MSG()
+    try:
+        while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) != 0:
+            if msg.message == WM_HOTKEY:
+                ui.put(("hotkey", int(msg.wParam)))
+    finally:
+        for hid in registered:
+            user32.UnregisterHotKey(None, hid)
+
+
+class BuddyApp:
+    def __init__(self, opening_text: str, push_srv: socket.socket):
+        self.cfg = cfgmod.load()
+        self.ui: "queue.Queue[tuple]" = queue.Queue()    # text/notice/hotkey → GUI
+        self.jobs: "queue.Queue[tuple]" = queue.Queue()  # manual/snip/auto/voice_done → AI 线程
+        self.speak_q: "queue.Queue[str]" = queue.Queue()  # AI 回复 → TTS 线程
+        self.pending_events: list[str] = []
+        self.last_auto = 0.0
+        self.last_loop = 0.0
+        self.ai_offline_shown = False
+        self.tts_fail_shown = False
+        self._snipping = False
+        self._snip_pending: str | None = None  # 待配文的截图 base64
+
+        if not self.cfg.get("state_file"):
+            log("state_file 未配置（先跑 install_l4d2.py）；仅手动对话可用")
+
+        self.brain = BuddyBrain(
+            self.cfg["chat_url"],
+            self.cfg["persona"],
+            self.cfg["context_reset_minutes"],
+        )
+        self.speaker = Speaker(self.cfg.get("tts", {}))
+
+        import tkinter as tk
+        from tkinter import font as tkfont
+
+        # ---- 字幕窗（root 本体）----
+        self.root = tk.Tk()
+        self.root.overrideredirect(True)
+        self.root.attributes("-topmost", True)
+        self.root.attributes("-transparentcolor", BG)
+        sub = self.cfg["subtitle"]
+        self.font = tkfont.Font(
+            family="Microsoft YaHei", size=sub["font_size"], weight="bold"
+        )
+        self.canvas = tk.Canvas(self.root, bg=BG, highlightthickness=0)
+        self.canvas.pack()
+        self._hide_job = None
+        self._drag_xy = None
+
+        self.canvas.bind("<ButtonPress-1>", self._on_drag_start)
+        self.canvas.bind("<B1-Motion>", self._on_drag_move)
+        self.canvas.bind("<ButtonRelease-1>", self._on_drag_end)
+        self.canvas.bind("<Button-3>", lambda e: self.hide_subtitle())
+
+        # ---- 输入窗（文字对话 / 截图配文共用）----
+        self.win = tk.Toplevel(self.root)
+        self.win.title("小悠 · 陪玩")
+        self.win.overrideredirect(True)
+        self.win.attributes("-topmost", True)
+        self.hint_label = tk.Label(self.win, text="", fg="#777",
+                                   font=("Microsoft YaHei", 9))
+        self.hint_label.pack(fill="x", padx=8, pady=(6, 0))
+        self.entry_var = tk.StringVar()
+        self.entry = tk.Entry(self.win, textvariable=self.entry_var,
+                              font=("Microsoft YaHei", 13), width=42)
+        self.entry.pack(fill="x", padx=8, pady=(2, 8))
+        self.entry.bind("<Return>", lambda e: self._send_input())
+        self.entry.bind("<Escape>", lambda e: self._on_input_esc())
+        self.win.withdraw()
+
+        # ---- 线程 ----
+        self.watcher: Watcher | None = None
+        if self.cfg.get("state_file"):
+            loop_mode = (self.cfg.get("speak_loop") or {}).get("mode", "always")
+            self.watcher = Watcher(
+                self.cfg["state_file"],
+                on_events=lambda phrases, st: self.jobs.put(("auto", phrases)),
+                on_online=self._on_game_online,
+                on_offline=lambda: self.ui.put(("notice", "已断开游戏")),
+            )
+            self.watcher.start()
+            self._loop_mode = loop_mode
+
+        hotkeys: dict[int, tuple[int, int]] = {}
+        for hid, name in ((HK_INPUT, "input"), (HK_SNIP, "snip")):
+            hk = self.cfg["hotkeys"][name]
+            mods = (
+                (MOD_CONTROL if hk.get("ctrl") else 0)
+                | (MOD_ALT if hk.get("alt") else 0)
+                | (MOD_SHIFT if hk.get("shift") else 0)
+            )
+            hotkeys[hid] = (mods, ord(str(hk.get("key", "G")).upper()))
+        threading.Thread(target=hotkey_loop, args=(hotkeys, self.ui),
+                         daemon=True, name="gb-hotkey").start()
+
+        threading.Thread(target=self._push_server, args=(push_srv,),
+                         daemon=True, name="gb-push").start()
+        threading.Thread(target=self._ai_worker, daemon=True, name="gb-ai").start()
+        threading.Thread(target=self._tts_worker, daemon=True, name="gb-tts").start()
+
+        self.root.after(80, self._poll_queue)
+        self.show_subtitle(
+            opening_text or "陪玩字幕已启动 · Ctrl+Alt+G 说话 · Ctrl+Alt+S 截图问", 8
+        )
+
+    # ---------------- 字幕窗 ----------------
+
+    def show_subtitle(self, text: str, seconds: float | None = None) -> None:
+        if not text:
+            return
+        c = self.canvas
+        c.delete("all")
+        for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1)):  # 描边
+            c.create_text(12 + dx, 12 + dy, text=text, anchor="nw",
+                          fill=OUTLINE, font=self.font, width=MAX_WIDTH)
+        c.create_text(12, 12, text=text, anchor="nw",
+                      fill=FILL, font=self.font, width=MAX_WIDTH)
+        c.update_idletasks()
+        bbox = c.bbox("all")
+        w = max(320, (bbox[2] if bbox else MAX_WIDTH) + 24)
+        h = (bbox[3] if bbox else 40) + 24
+        c.config(width=w, height=h)
+
+        sub = self.cfg["subtitle"]
+        if sub.get("x") is not None:
+            x, y = int(sub["x"]), int(sub["y"])
+        else:
+            x = (self.root.winfo_screenwidth() - w) // 2
+            y = self.root.winfo_screenheight() - h - 90
+        self.root.geometry(f"{w}x{h}+{x}+{y}")
+        self.root.attributes("-topmost", True)
+        self.root.deiconify()
+        self.root.lift()
+
+        if self._hide_job:
+            self.root.after_cancel(self._hide_job)
+        show_sec = seconds if seconds is not None else sub.get("show_seconds", 30)
+        self._hide_job = self.root.after(int(show_sec * 1000), self.hide_subtitle)
+
+    def hide_subtitle(self) -> None:
+        self.root.withdraw()
+        self._hide_job = None
+
+    def _on_drag_start(self, e) -> None:
+        self._drag_xy = (e.x_root - self.root.winfo_x(), e.y_root - self.root.winfo_y())
+
+    def _on_drag_move(self, e) -> None:
+        if self._drag_xy:
+            self.root.geometry(
+                f"+{e.x_root - self._drag_xy[0]}+{e.y_root - self._drag_xy[1]}"
+            )
+
+    def _on_drag_end(self, e) -> None:
+        sub = self.cfg["subtitle"]
+        sub["x"], sub["y"] = self.root.winfo_x(), self.root.winfo_y()
+        try:
+            cfgmod.save(self.cfg)
+        except OSError:
+            pass
+
+    # ---------------- 输入窗 / 截图流 ----------------
+
+    def _on_game_online(self) -> None:
+        self.ui.put(("notice", "🎮 求生之路2 · 数据已连接"))
+        if getattr(self, "_loop_mode", "always") == "always":
+            self.jobs.put(("voice_done", None))  # 连麦模式开场
+
+    def _toggle_input(self) -> None:
+        self._show_input(snip_mode=False)
+
+    def _show_input(self, snip_mode: bool) -> None:
+        if not snip_mode:
+            self._snip_pending = None  # 回普通对话模式，丢弃未发截图
+        if snip_mode:
+            hint = "截图完成 · 输入配文（可空直接回车）· Esc 丢弃截图 · /quit 退出"
+        else:
+            hint = "Ctrl+Alt+{} 呼出 · Enter 发送 · Esc 收起 · /quit 退出".format(
+                self.cfg["hotkeys"]["input"].get("key", "G")
+            )
+        self.hint_label.config(text=hint)
+        w, h = 480, 100
+        x = (self.win.winfo_screenwidth() - w) // 2
+        y = self.win.winfo_screenheight() - h - 220
+        self.win.geometry(f"{w}x{h}+{x}+{y}")
+        self.win.deiconify()
+        self.win.attributes("-topmost", True)
+        self.win.lift()
+        self.entry.focus_force()
+
+    def _hide_input(self) -> None:
+        self._snip_pending = None
+        self.win.withdraw()
+
+    def _on_input_esc(self) -> None:
+        self._hide_input()
+
+    def _send_input(self) -> None:
+        text = self.entry_var.get().strip()
+        if not text and not self._snip_pending:
+            self._hide_input()
+            return
+        if text == "/quit":
+            self.root.destroy()
+            return
+        self.entry_var.set("")
+
+        if self._snip_pending:
+            img, self._snip_pending = self._snip_pending, None
+            self.win.withdraw()
+            self.show_subtitle(f"我：（截图）{text}".rstrip(), 10)
+            self.jobs.put(("snip", {"img": img, "text": text}))
+            return
+
+        self.win.withdraw()
+        self.show_subtitle(f"我：{text}", 10)
+        self.jobs.put(("manual", text))
+
+    def _start_snip(self) -> None:
+        if self._snipping:
+            return
+        self._snipping = True
+        self.hide_subtitle()
+        self._hide_input()
+        self.root.after(120, self._do_snip)  # 等自家窗口收起再截
+
+    def _do_snip(self) -> None:
+        try:
+            from snip import snip_screen
+
+            got = snip_screen(self.root)
+        except Exception as e:  # noqa: BLE001
+            log(f"截图失败: {e}")
+            got = None
+        finally:
+            self._snipping = False
+        if not got:
+            return
+        b64, _w, _h = got
+        self._snip_pending = b64
+        self._show_input(snip_mode=True)
+
+    # ---------------- AI 线程 ----------------
+
+    def _ai_worker(self) -> None:
+        auto_gap = int(self.cfg.get("min_auto_interval_sec", 90))
+        loop_cfg = self.cfg.get("speak_loop") or {}
+        loop_mode = loop_cfg.get("mode", "always")
+        loop_gap = int(loop_cfg.get("min_gap_sec", 18))
+        while True:
+            time.sleep(0.5)
+            snips: list[dict] = []
+            manuals: list[str] = []
+            voice_done = False
+            drained = False
+            try:
+                while True:
+                    kind, payload = self.jobs.get_nowait()
+                    drained = True
+                    if kind == "manual":
+                        manuals.append(payload)
+                    elif kind == "snip":
+                        snips.append(payload)
+                    elif kind == "auto":
+                        self.pending_events += payload
+                    elif kind == "voice_done":
+                        voice_done = True
+            except queue.Empty:
+                pass
+            if not drained:
+                continue
+
+            # 优先级：截图问话 > 文字主动 > 战况事件 > 连麦续说
+            for p in snips:
+                self._call(p["text"] or "（截图）", manual=True,
+                           images=[p["img"]], requeue_on_fail=False)
+            for text in manuals:
+                self._call(f"（用户说）{text}", manual=True, requeue_on_fail=False)
+
+            now = time.time()
+            if self.pending_events and now - self.last_auto >= auto_gap:
+                events, self.pending_events = self.pending_events, []
+                self.last_auto = now
+                self._call("（战况）" + "；".join(events), manual=False,
+                           requeue_on_fail=True)
+            elif voice_done and loop_mode == "always" and self._game_online() \
+                    and now - self.last_loop >= loop_gap:
+                self.last_loop = now
+                self._call(self._loop_prompt(), manual=False, requeue_on_fail=False)
+
+    def _loop_prompt(self) -> str:
+        if self.pending_events:
+            events, self.pending_events = self.pending_events, []
+            return "（战况）" + "；".join(events)
+        return "（接着聊）结合最新战况自然接一两句，别重复刚才说过的内容"
+
+    def _game_online(self) -> bool:
+        return self.watcher is not None and self.watcher.is_online()
+
+    def _snapshot(self) -> dict | None:
+        w = self.watcher
+        return dict(w.state) if w and w.state else None
+
+    def _call(self, text: str, manual: bool,
+              images: list[str] | None = None, requeue_on_fail: bool = False) -> None:
+        try:
+            reply = self.brain.chat(text, self._snapshot(), images=images)
+        except AIOnlineError as e:
+            log(f"AI 离线: {e}")
+            if not self.ai_offline_shown:
+                self.ai_offline_shown = True
+                self.ui.put(("notice", "（AI 离线，等工作助手起来后自动恢复）"))
+            if requeue_on_fail:
+                self.pending_events.append(text)
+                self.last_auto = time.time()  # 走 auto 节流，稍后再试
+            return
+        self.ai_offline_shown = False
+        self.ui.put(("text", f"小悠：{reply}"))
+        self.speak_q.put(reply)
+
+    # ---------------- TTS 线程：读完才算完 ----------------
+
+    def _tts_worker(self) -> None:
+        while True:
+            text = self.speak_q.get()
+            if not text:
+                continue
+            spoken = self.speaker.speak(text)
+            if not spoken and not self.tts_fail_shown:
+                self.tts_fail_shown = True
+                self.ui.put(("notice", "（语音不可用，仅字幕模式）"))
+            # 读完了 → 通知连麦循环读取最新战况继续生成
+            self.jobs.put(("voice_done", None))
+
+    # ---------------- 外部推送 ----------------
+
+    def _push_server(self, srv: socket.socket) -> None:
+        while True:
+            try:
+                conn, _ = srv.accept()
+                with conn:
+                    chunks = []
+                    while True:
+                        d = conn.recv(4096)
+                        if not d:
+                            break
+                        chunks.append(d)
+                    raw = b"".join(chunks).decode("utf-8", errors="replace").strip()
+            except OSError:
+                continue
+            try:
+                msg = json.loads(raw)
+                text = msg.get("text", "") if msg.get("cmd", "show") == "show" else ""
+            except ValueError:
+                text = raw
+            if text:
+                self.ui.put(("text", text))
+
+    # ---------------- GUI 主循环 ----------------
+
+    def _poll_queue(self) -> None:
+        try:
+            while True:
+                kind, payload = self.ui.get_nowait()
+                if kind in ("text", "notice"):
+                    self.show_subtitle(payload)
+                elif kind == "hotkey":
+                    if payload == HK_SNIP:
+                        self._start_snip()
+                    else:
+                        self._toggle_input()
+        except queue.Empty:
+            pass
+        self.root.after(80, self._poll_queue)
+
+    def run(self) -> None:
+        self.root.mainloop()
+
+
+def main() -> None:
+    if not cfgmod.load().get("enabled", True):
+        log("config enabled=false，不启动")
+        return
+    opening = " ".join(sys.argv[1:]).strip()
+    srv = socket.socket()
+    try:
+        srv.bind(("127.0.0.1", GB_PORT))
+        srv.listen(4)
+    except OSError:
+        # 已有实例：转发开头语（如有）后退出
+        if opening:
+            forward_to_running(opening)
+        return
+    BuddyApp(opening, srv).run()
+
+
+if __name__ == "__main__":
+    main()

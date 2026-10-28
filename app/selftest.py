@@ -1,0 +1,177 @@
+"""无头自测：假 chat-proxy + 假状态文件，验证 watcher/aiclient 管线（不起 GUI）。
+
+跑法：cd app && python selftest.py     全绿输出 SELFTEST OK
+"""
+from __future__ import annotations
+
+import json
+import threading
+import time
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from aiclient import AIOnlineError, BuddyBrain
+from watcher import Watcher, state_summary
+
+
+class MockProxy(BaseHTTPRequestHandler):
+    last_msg = None
+
+    def do_POST(self):  # noqa: N802
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        msgs = body["messages"]
+        assert msgs[0]["role"] == "system"
+        assert body.get("plainCompletion") is True
+        MockProxy.last_msg = msgs[-1]
+        last_text = MockProxy.last_msg["content"]
+        if isinstance(last_text, list):  # 视觉消息取 text 部件做回显
+            last_text = next(p["text"] for p in last_text if p.get("type") == "text")
+        reply = json.dumps(
+            {"reply": f"收到：{last_text[:24]}"}, ensure_ascii=False
+        ).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(reply)))
+        self.end_headers()
+        self.wfile.write(reply)
+
+    def log_message(self, *a):  # 静音
+        pass
+
+
+def write_state(path: Path, seq_events: list[dict], extra: dict | None = None) -> None:
+    data = {
+        "v": 1, "game": "l4d2", "ts": int(time.time()), "uptime": 600,
+        "map": "c1m1_hotel",
+        "totals": {"commons": 342, "specials": 28, "headshots": 120,
+                   "witch": 2, "tank": 1},
+        "map_totals": {"commons": 80, "specials": 6},
+        "players": [
+            {"n": "feudal", "bot": False, "hp": 76, "incap": False,
+             "c": 210, "sp": 15, "hs": 90},
+            {"n": "Rochelle", "bot": True, "hp": 0, "incap": True,
+             "c": 66, "sp": 6, "hs": 10},
+        ],
+        "events": seq_events,
+        "seq": seq_events[-1]["s"] if seq_events else 0,
+    }
+    if extra:
+        data.update(extra)
+    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+
+def main() -> None:
+    # 1) mock chat-proxy
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), MockProxy)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{srv.server_address[1]}/api/chat"
+
+    # 2) watcher 连假状态文件
+    with TemporaryDirectory() as td:
+        state_path = Path(td) / "game_buddy_state.json"
+        got_online, got_offline = [], []
+        event_batches: list[list[str]] = []
+
+        w = Watcher(
+            str(state_path),
+            on_events=lambda ph, st: event_batches.append(ph),
+            on_online=lambda: got_online.append(1),
+            on_offline=lambda: got_offline.append(1),
+            poll_sec=0.2,
+        )
+        w.start()
+
+        # 第一份文件：上线，吃掉历史事件（seq 只记录不触发）
+        write_state(state_path, [
+            {"s": 1, "t": 1, "e": "map_start", "a": "c1m1_hotel"},
+            {"s": 2, "t": 2, "e": "special_down", "a": "Hunter"},
+        ])
+        deadline = time.time() + 3
+        while not got_online and time.time() < deadline:
+            time.sleep(0.05)
+        assert got_online, "上线信号没来"
+        assert not event_batches, "首次连接不应触发历史事件"
+
+        # 新事件：坦克出现 + 倒地
+        write_state(state_path, [
+            {"s": 2, "t": 2, "e": "special_down", "a": "Hunter"},
+            {"s": 3, "t": 3, "e": "tank_spawn", "a": ""},
+            {"s": 4, "t": 4, "e": "tank_down", "a": "Tank"},
+            {"s": 5, "t": 5, "e": "incap", "a": "Rochelle"},
+        ])
+        deadline = time.time() + 3
+        while not event_batches and time.time() < deadline:
+            time.sleep(0.05)
+        assert event_batches, "新事件没触发回调"
+        phrases = event_batches[0]
+        assert "坦克出现了" in phrases and "坦克被放倒了" in phrases, phrases
+        assert "Rochelle倒地了" in phrases, phrases
+        assert not any("Hunter" in p for p in phrases), "旧事件/special_down 不应触发"
+
+        # 同一文件再写一次（无新事件）→ 不触发
+        n = len(event_batches)
+        write_state(state_path, [
+            {"s": 4, "t": 4, "e": "tank_down", "a": "Tank"},
+            {"s": 5, "t": 5, "e": "incap", "a": "Rochelle"},
+        ])
+        time.sleep(0.8)
+        assert len(event_batches) == n, "重复事件被重复触发"
+
+        # 3) brain：真实摘要 + mock 回复 + 每小时重置（0 分钟 = 每次都重置）
+        summary = state_summary(w.state)
+        assert "c1m1_hotel" in summary and "普感342" in summary, summary
+        assert "feudal" in summary and "机器人" in summary, summary
+
+        brain = BuddyBrain(url, "测试人设", reset_minutes=60)
+        r1 = brain.chat("（战况）坦克出现了", w.state)
+        assert r1.startswith("收到："), r1
+        assert len(brain.history) == 2, brain.history
+        r2 = brain.chat("刚才那波帅不帅", w.state)
+        assert len(brain.history) == 4
+        assert any("坦克" in m["content"] for m in brain.history), "历史应保留上一轮"
+
+        brain_fast = BuddyBrain(url, "测试人设", reset_minutes=0)  # 立即重置
+        brain_fast.chat("第一句", None)
+        time.sleep(0.02)
+        brain_fast.chat("第二句", None)
+        assert len(brain_fast.history) == 2, "应已重置只留最新一轮"
+
+        # 3.5) 视觉消息形状：images → OpenAI content 数组（image_url 部件）
+        r3 = brain.chat("这波打得好吗", w.state, images=["QUJD"])  # QUJD = "ABC" 的 b64
+        assert r3.startswith("收到："), r3
+        content = MockProxy.last_msg["content"]
+        assert isinstance(content, list), "带图时 content 应为数组"
+        kinds = [p.get("type") for p in content]
+        assert "text" in kinds and "image_url" in kinds, kinds
+        img_part = next(p for p in content if p["type"] == "image_url")
+        assert img_part["image_url"]["url"].startswith("data:image/jpeg;base64,QUJD")
+
+        # 3.6) TTS 关闭时不发声
+        from tts import Speaker
+
+        assert Speaker({"provider": "off"}).speak("测试") is False
+
+        # AI 不在线
+        brain_dead = BuddyBrain("http://127.0.0.1:1/api/chat", "x")
+        try:
+            brain_dead.chat("hi", None)
+            raise AssertionError("离线应抛 AIOnlineError")
+        except AIOnlineError:
+            pass
+
+        # 4) 下线检测：删文件 + 等 20s 判定 —— 用时间作弊代替真等
+        state_path.unlink()
+        w._mtime = time.time() - 25  # 模拟早就停更
+        w._tick()
+        assert got_offline, "停更后应报下线"
+
+        w.stop()
+        srv.shutdown()
+
+    print("SELFTEST OK")
+
+
+if __name__ == "__main__":
+    main()
