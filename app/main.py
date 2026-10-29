@@ -381,8 +381,9 @@ class BuddyApp:
     def _ai_worker(self) -> None:
         auto_gap = int(self.cfg.get("min_auto_interval_sec", 90))
         loop_cfg = self.cfg.get("speak_loop") or {}
-        loop_mode = loop_cfg.get("mode", "always")
+        loop_mode = loop_cfg.get("mode", "off")
         loop_gap = int(loop_cfg.get("min_gap_sec", 18))
+        zcode_mode = self.cfg.get("ai_mode", "zcode") == "zcode"
         while True:
             time.sleep(0.5)
             snips: list[dict] = []
@@ -406,6 +407,15 @@ class BuddyApp:
             if not drained:
                 continue
 
+            # zcode 模式：只响应热键唤起（文字/截图→新 ZCode 会话），不主动说话
+            if zcode_mode:
+                self.pending_events = []  # 战况事件只记录不触发
+                for p in snips:
+                    self._zcode_call(p["text"], [p["img"]])
+                for text in manuals:
+                    self._zcode_call(text)
+                continue
+
             # 优先级：截图问话 > 文字主动 > 战况事件 > 连麦续说
             for p in snips:
                 self._call(p["text"] or "（截图）", manual=True,
@@ -423,6 +433,34 @@ class BuddyApp:
                     and now - self.last_loop >= loop_gap:
                 self.last_loop = now
                 self._call(self._loop_prompt(), manual=False, requeue_on_fail=False)
+
+    def _zcode_call(self, text: str, images: list[str] | None = None) -> None:
+        """唤起 → 全新 ZCode 会话（cwd=E:/code），回复上字幕；不朗读。"""
+        zc = self.cfg.get("zcode") or {}
+        try:
+            from zcode_cli import DEFAULT_CLI, DEFAULT_CWD, run_zcode
+
+            self.ui.put(("notice", "（ZCode 处理中…）"))
+            reply = run_zcode(
+                text or "（截图）看看这是什么情况",
+                images=images,
+                cwd=zc.get("cwd", DEFAULT_CWD),
+                cli=zc.get("cli", DEFAULT_CLI),
+                timeout_sec=int(zc.get("timeout_sec", 600)),
+            )
+        except ImportError as e:
+            self.ui.put(("notice", f"（zcode_cli 模块缺失: {e}）"))
+            return
+        except Exception as e:  # noqa: BLE001
+            log(f"ZCode 失败: {e}")
+            log("ZCode 完整回复/错误见上一条；常见原因：ZCode 供应商通道不可用")
+            self.ui.put(("notice", f"（ZCode 失败: {str(e)[:140]}）"))
+            return
+        log(f"ZCode 回复全文:\n{reply}")
+        display = reply if len(reply) <= 400 else reply[:400] + " …（全文见 game_buddy.log）"
+        self._sub_seq += 1
+        self.ui.put(("text", {"text": f"ZCode：{display}",
+                              "sub_id": self._sub_seq, "wait_voice": False}))
 
     def _loop_prompt(self) -> str:
         if self.pending_events:

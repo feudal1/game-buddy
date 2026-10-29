@@ -1,23 +1,23 @@
 # game-buddy — 游戏陪玩字幕（L4D2 + 怪猎世界，无 Electron）
 
-双游戏桌面陪玩：
-- **求生之路2**：SourceMod 插件把杀敌/血量/章节等实时状态写成 JSON（事件级，精确）
-- **怪猎世界（MHW）**：ctypes 只读进程内存（无注入），特征码来自 HunterPie/longinus，
-  实时读大型怪物血量/耐力/讨伐数；游戏开着自动连接
-- AI（GLM-5.3-Flash，经工作助手 chat-proxy）每段回复**中文字幕 + 日语朗读**（天津风
-  GPT-SoVITS 微调，配方同 phil_video/tts_batch.py），**语音读完字幕才关**，读完自动读
-  最新战况继续聊（连麦模式）
+双游戏桌面陪玩。**默认模式（ai_mode=zcode）**：不主动说话，热键唤起直接连入
+**全新 ZCode 会话**（cwd=E:/code，走本机 ZCode 登录态，不经 chat-proxy/GLM API）：
+- **Ctrl+Alt+G**：打字 → 新 ZCode 会话跑你的问题 → 回复上字幕（不朗读，全文进日志）
+- **Ctrl+Alt+B**：框选截图 → 连图一起发给新 ZCode 会话（--attach）
+
+游戏监控照常（L4D2 事件文件 / MHW 只读内存），但在 zcode 模式下只记录不说话；
+想回到「小悠连麦模式」（中文字幕+天津风日语朗读+读完接着聊），把 `ai_mode` 改 `proxy`、
+`speak_loop.mode` 改 `always`。
 
 ```
-L4D2 本地服 ──(SourceMod 插件, 每2s+事件)──▶ game_buddy_state.json ─┐
-                                                                   │+ MHW 进程内存(只读)
-                                                                   ▼
-                 app/main.py ──▶ chat-proxy /api/chat (provider=zcode → GLM-5.3-Flash)
-                  │  字幕条: 中文行, 可拖动, 读完才关                  ↳ 两行输出: 中文+日：
-                  │  Ctrl+Alt+G 文字对话（被占用自动换键）              ↓
-                  │  Ctrl+Alt+B 框选截图直接问图(多模态)          app/tts_gsv_worker.py
-                  └─ app/tts.py ────────────────────────────▶ (py -3.12, 天津风 GSV)
-                     winsound/GSV-lite/api_role/SAPI 自动兜底    读完→voice_done→继续
+L4D2 本地服 ──(SourceMod 插件)──▶ game_buddy_state.json ─┐
+                                                        │+ MHW 进程内存(只读)
+                                                        ▼
+Ctrl+Alt+G/B ──▶ app/main.py ──┬─[ai_mode=zcode]─▶ node zcode.cjs --prompt --cwd E:/code
+                               │                     （新会话/回复上字幕）
+                               └─[ai_mode=proxy]─▶ chat-proxy GLM-5.3-Flash → 两行输出
+                                                   （中文字幕+日：）→ 天津风 GSV 朗读
+                                                      （py -3.12 子进程）→ 读完→继续
 ```
 
 ## 安装（一次性）

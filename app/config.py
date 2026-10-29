@@ -9,7 +9,15 @@ CONFIG_PATH = Path(__file__).with_name("config.json")
 
 DEFAULTS: dict[str, Any] = {
     "enabled": True,
-    # ts-assistant chat-proxy（工作助手一起启动后就在）
+    # ai_mode：zcode = 唤起直接连 ZCode 新会话（不走 chat-proxy/GLM API）；
+    #          proxy = 走工作助手 chat-proxy（provider=zcode → GLM-5.3-Flash）
+    "ai_mode": "zcode",
+    "zcode": {
+        "cli": "D:/zcode/resources/glm/zcode.cjs",
+        "cwd": "E:/code",  # ZCode 会话工作目录（主仓库，按它的 AGENTS.md 干活）
+        "timeout_sec": 600,
+    },
+    # ts-assistant chat-proxy（ai_mode=proxy 时用）
     "chat_url": "http://127.0.0.1:8787/api/chat",
     # 模型路由：zcode = 智谱 GLM-5.3-Flash（key 在工作助手「AI 模型 Key 设置」页填）
     "ai_provider": "zcode",
@@ -53,9 +61,9 @@ DEFAULTS: dict[str, Any] = {
     },
     # 怪物猎人：世界（MHW）实时数据：ctypes 读内存，特征码来自 HunterPie/longinus
     "mhw": {"enabled": True, "poll_sec": 2.0},
-    # 连麦循环：小悠每段话读完后，读最新战况继续说，直到游戏下线
-    # mode: always = 一直接着说；off = 只在战况事件时说话
-    "speak_loop": {"mode": "always", "min_gap_sec": 18},
+    # 连麦循环（仅 ai_mode=proxy 时生效）：小悠每段话读完后，读最新战况继续说
+    # mode: always = 一直接着说；off = 不主动说话（默认，只回应热键唤起）
+    "speak_loop": {"mode": "off", "min_gap_sec": 18},
     "persona": (
         "你是用户耳机里的求生之路2陪玩搭档「小悠」，你能看到实时战况数据，"
         "你的每句话都会被直接朗读出来。"

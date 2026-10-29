@@ -190,6 +190,19 @@ def main() -> None:
         })
         assert "已讨伐:2只" in s and "25%" in s and "已讨伐" in s, s
 
+        # 3.10) ZCode CLI：命令拼装 + 输出解析（去 ANSI、取最后段落）
+        from zcode_cli import build_cmd, parse_output
+
+        cmd = build_cmd("看下报错", "D:/z.cjs", "E:/code", ["C:/a.jpg", "C:/b.jpg"])
+        assert cmd[:2] == ["node", "D:/z.cjs"]
+        assert cmd[cmd.index("--prompt") + 1] == "看下报错"
+        assert cmd[cmd.index("--cwd") + 1] == "E:/code"
+        att = [cmd[i + 1] for i, a in enumerate(cmd) if a == "--attach"]
+        assert att == ["C:/a.jpg", "C:/b.jpg"], att
+        assert parse_output("步骤1...\n\n步骤2...\n\n收到") == "收到"
+        assert parse_output("\x1b[32m绿色\x1b[0m\n\n最终答案") == "最终答案"
+        assert parse_output("") == ""
+
         # AI 不在线
         brain_dead = BuddyBrain("http://127.0.0.1:1/api/chat", "x")
         try:
