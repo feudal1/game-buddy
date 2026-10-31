@@ -203,6 +203,65 @@ def main() -> None:
         assert parse_output("\x1b[32m绿色\x1b[0m\n\n最终答案") == "最终答案"
         assert parse_output("") == ""
 
+        # 3.11) GTA5 数据源：假状态文件 → 事件出台词 + 摘要 + aiclient 路由
+        from gta5_reader import Gta5Watcher, gta5_state_summary
+
+        gta5_path = Path(td) / "game_buddy_state_gta5.json"
+        g_online, g_batches = [], []
+
+        def write_gta5_state(events: list[dict]) -> None:
+            data = {
+                "v": 1, "game": "gta5", "ts": int(time.time()), "uptime": 1200,
+                "player": {"char": "Michael", "hp": 85, "armor": 40,
+                           "money": 512340, "wanted": 2, "dead": False, "busted": False},
+                "vehicle": {"in": True, "name": "ZENTORNO", "speed_kmh": 132, "body": 640},
+                "place": {"zone": "Vinewood Hills", "street": "North Rockford Dr"},
+                "events": events,
+                "seq": events[-1]["s"] if events else 0,
+            }
+            gta5_path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+        gw = Gta5Watcher(
+            str(gta5_path),
+            on_events=lambda ph, st: g_batches.append(ph),
+            on_online=lambda: g_online.append(1),
+            on_offline=lambda: None,
+            poll_sec=0.2,
+        )
+        gw.start()
+
+        # 首连：吃历史
+        write_gta5_state([{"s": 1, "t": 1, "e": "vehicle_enter", "a": "ZENTORNO"}])
+        deadline = time.time() + 3
+        while not g_online and time.time() < deadline:
+            time.sleep(0.05)
+        assert g_online, "GTA5 上线信号没来"
+        assert not g_batches, "GTA5 首连不应触发历史事件"
+
+        # 新事件：通缉升级
+        write_gta5_state([
+            {"s": 1, "t": 1, "e": "vehicle_enter", "a": "ZENTORNO"},
+            {"s": 2, "t": 2, "e": "wanted_rise", "a": "3"},
+        ])
+        deadline = time.time() + 3
+        while not g_batches and time.time() < deadline:
+            time.sleep(0.05)
+        assert g_batches, "GTA5 新事件没触发"
+        assert "通缉升级到 3 星" in g_batches[0], g_batches
+        assert "Wasted" not in g_batches[0], "未发生的事件不应出现"
+
+        gs = gta5_state_summary(gw.state)
+        assert "游戏:GTA5剧情" in gs and "麦克" in gs, gs
+        assert "512340" in gs and "ZENTORNO" in gs and "通缉2星" in gs, gs
+        assert "Vinewood Hills" in gs, gs
+
+        # aiclient 路由：game=gta5 → gta5 摘要进 system
+        brain_gta5 = BuddyBrain(url, "测试人设", reset_minutes=60)
+        brain_gta5.chat("现在啥情况", gw.state)
+        sysmsg = MockProxy.last_body["messages"][0]["content"]
+        assert "游戏:GTA5剧情" in sysmsg and "ZENTORNO" in sysmsg, sysmsg
+        gw.stop()
+
         # AI 不在线
         brain_dead = BuddyBrain("http://127.0.0.1:1/api/chat", "x")
         try:

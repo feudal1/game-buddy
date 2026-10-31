@@ -1,9 +1,12 @@
-"""轮询 SourceMod 插件写的状态 JSON，产出「新事件」与上/下线信号。
+"""轮询状态 JSON（SourceMod 插件 / GTA5 .asi 插件写的），产出「新事件」与上/下线信号。
 
-插件侧（plugin/l4d2_game_state.sp）：
-  - 每 2 秒 + 每次事件立即写 addons/sourcemod/data/game_buddy_state.json
+插件侧（plugin/l4d2_game_state.sp / plugin/gta5_game_state.cpp）：
+  - 周期写状态 JSON（L4D2 每 2s；GTA5 1Hz 心跳 + 事件立即）
   - events 带单调递增 seq，本模块用 seq 去重
-  - 文件 mtime 停更 > 20s 视为下线（退出单人局/本地服）
+  - 文件 mtime 停更 > 20s 视为下线（退出游戏/单人局）
+
+事件表（NOTABLE / EVENT_PHRASES）按游戏可替换：L4D2 用模块级默认表，
+GTA5 在 gta5_reader.Gta5Watcher 里传自己的表。
 """
 from __future__ import annotations
 
@@ -47,13 +50,18 @@ class Watcher(threading.Thread):
         on_online: Callable[[], None],
         on_offline: Callable[[], None],
         poll_sec: float = 1.0,
+        notable: set[str] | None = None,
+        phrases: dict[str, str] | None = None,
+        name: str = "gb-watcher",
     ):
-        super().__init__(daemon=True, name="gb-watcher")
+        super().__init__(daemon=True, name=name)
         self.path = Path(state_file)
         self.on_events = on_events
         self.on_online = on_online
         self.on_offline = on_offline
         self.poll_sec = poll_sec
+        self._notable = notable if notable is not None else NOTABLE
+        self._phrases = phrases if phrases is not None else EVENT_PHRASES
         self._stop = threading.Event()
         self._last_seq = 0
         self._online = False
@@ -113,16 +121,15 @@ class Watcher(threading.Thread):
             return
         self._last_seq = fresh[-1].get("s", 0)
 
-        notable = [e for e in fresh if e.get("e") in NOTABLE]
+        notable = [e for e in fresh if e.get("e") in self._notable]
         if notable:
             self.on_events(
                 [self._phrase(e) for e in notable],
                 data,
             )
 
-    @staticmethod
-    def _phrase(e: dict) -> str:
-        tpl = EVENT_PHRASES.get(e.get("e", ""), "")
+    def _phrase(self, e: dict) -> str:
+        tpl = self._phrases.get(e.get("e", ""), "")
         if not tpl:
             return ""
         return tpl.format(a=e.get("a", "")).strip()

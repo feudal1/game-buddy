@@ -1,16 +1,17 @@
-# game-buddy — 游戏陪玩字幕（L4D2 + 怪猎世界，无 Electron）
+# game-buddy — 游戏陪玩字幕（L4D2 + 怪猎世界 + GTA5，无 Electron）
 
-双游戏桌面陪玩。**默认模式（ai_mode=zcode）**：不主动说话，热键唤起直接连入
+三游戏桌面陪玩。**默认模式（ai_mode=zcode）**：不主动说话，热键唤起直接连入
 **全新 ZCode 会话**（cwd=E:/code，走本机 ZCode 登录态，不经 chat-proxy/GLM API）：
 - **Ctrl+Alt+G**：打字 → 新 ZCode 会话跑你的问题 → 回复上字幕（不朗读，全文进日志）
 - **Ctrl+Alt+B**：框选截图 → 连图一起发给新 ZCode 会话（--attach）
 
-游戏监控照常（L4D2 事件文件 / MHW 只读内存），但在 zcode 模式下只记录不说话；
-想回到「小悠连麦模式」（中文字幕+天津风日语朗读+读完接着聊），把 `ai_mode` 改 `proxy`、
-`speak_loop.mode` 改 `always`。
+游戏监控照常（L4D2 事件文件 / MHW 只读内存 / GTA5 .asi 状态文件），但在 zcode 模式下
+只记录不说话；想回到「小悠连麦模式」（中文字幕+天津风日语朗读+读完接着聊），
+把 `ai_mode` 改 `proxy`、`speak_loop.mode` 改 `always`。
 
 ```
 L4D2 本地服 ──(SourceMod 插件)──▶ game_buddy_state.json ─┐
+GTA5 故事模式 ─(SHV .asi 插件)──▶ game_buddy_state_gta5.json ─┤
                                                         │+ MHW 进程内存(只读)
                                                         ▼
 Ctrl+Alt+G/B ──▶ app/main.py ──┬─[ai_mode=zcode]─▶ node zcode.cjs --prompt --cwd E:/code
@@ -25,11 +26,17 @@ Ctrl+Alt+G/B ──▶ app/main.py ──┬─[ai_mode=zcode]─▶ node zcode.
 1. 装 L4D2 数据源：仓库根目录 `python install_l4d2.py`
    （自动扫 Steam 库找到游戏，装 MetaMod:Source + SourceMod，编译插件，
    把状态文件路径写进 `app/config.json`；重跑安全，`--force` 强制重装）
-2. 确认工作助手在跑（chat-proxy 8787）；开机随 ts-assistant `t.ps1` 自动拉起本应用，
+2. 装 GTA5 数据源（可选）：仓库根目录 `python install_gta5.py`
+   （自动找 GTA V 增强版，装 ScriptHookV 本体+SDK，编译 `plugin/gta5_game_state.cpp`
+   为 .asi 放游戏根目录，状态路径写进 `gta5.state_file`；`--uninstall` 一键还原）
+3. 确认工作助手在跑（chat-proxy 8787）；开机随 ts-assistant `t.ps1` 自动拉起本应用，
    或双击 `start_game_buddy.bat`。
 
 游戏内验证：控制台 `meta list` / `sm plugins list` 能看到 GameBuddyState；
 `sm_gbstate` 打印当前计数。**只在单人/本地服加载，打官方匹配不加载，无 VAC 风险。**
+GTA5：进故事模式后游戏根目录出现 `game_buddy_state_gta5.json` 且每秒刷新即通了；
+**仅故事模式可用**（args.txt 关 BattlEye，进 GTA Online 会被 ScriptHookV 直接关游戏），
+想上线上先 `python install_gta5.py --uninstall` 再重新打开 BattlEye。
 
 ## 使用
 
@@ -69,4 +76,6 @@ TTS 与视觉共用工作助手侧的模型与密钥，本仓库不含任何密�
 
 - 战况事件里特感击杀（special_down）只计数不触发说话（太频繁），里程碑/坦克/女妖/倒地等才说。
 - chat-proxy 不在线时字幕提示一次，之后每 30s 自动重试，恢复后自动继续。
-- MHW/老滚5/辐射4/生化危机4 的数据源是后续计划（见仓库 issue/README 更新）。
+- GTA5 数据源仅故事模式；SHV 与游戏版本强绑定（本机 1.0.1158.16 vs SHV 官方 1158.13），
+  游戏大补丁后若 `ScriptHookV.log` 报 unsupported，等 dev-c.com 更新 SHV 即可，插件不用改。
+- 老滚5/辐射4/生化危机4 的数据源是后续计划（见仓库 issue/README 更新）。

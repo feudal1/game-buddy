@@ -157,6 +157,7 @@ class BuddyApp:
         # ---- 线程 ----
         self.watcher: Watcher | None = None
         self.mhw = None
+        self.gta5 = None
         loop_mode = (self.cfg.get("speak_loop") or {}).get("mode", "always")
         self._loop_mode = loop_mode
         if self.cfg.get("state_file"):
@@ -179,6 +180,21 @@ class BuddyApp:
                 self.mhw.start()
             except Exception as e:  # noqa: BLE001
                 log(f"MHW 监控不可用: {e}")
+        gta5_cfg = self.cfg.get("gta5", {})
+        if gta5_cfg.get("enabled") and gta5_cfg.get("state_file"):
+            try:
+                from gta5_reader import Gta5Watcher
+
+                self.gta5 = Gta5Watcher(
+                    gta5_cfg["state_file"],
+                    on_events=lambda phrases, st: self.jobs.put(("auto", phrases)),
+                    on_online=self._on_gta5_online,
+                    on_offline=lambda: None,  # 退出游戏不提示
+                    poll_sec=float(gta5_cfg.get("poll_sec", 1.0)),
+                )
+                self.gta5.start()
+            except Exception as e:  # noqa: BLE001
+                log(f"GTA5 监控不可用: {e}")
 
         hotkeys: dict[int, tuple[int, list[int]]] = {}
         fallback_letters = "XSBVCDFGHJKLNMPQRTUWYZ"
@@ -293,6 +309,11 @@ class BuddyApp:
 
     def _on_mhw_online(self) -> None:
         self.ui.put(("notice", "🎮 怪物猎人：世界 · 数据已连接"))
+        if getattr(self, "_loop_mode", "always") == "always":
+            self.jobs.put(("voice_done", None))  # 连麦模式开场
+
+    def _on_gta5_online(self) -> None:
+        self.ui.put(("notice", "🎮 GTA5 剧情模式 · 数据已连接"))
         if getattr(self, "_loop_mode", "always") == "always":
             self.jobs.put(("voice_done", None))
 
@@ -471,11 +492,13 @@ class BuddyApp:
     def _game_online(self) -> bool:
         if self.mhw is not None and self.mhw.is_online():
             return True
+        if self.gta5 is not None and self.gta5.is_online():
+            return True
         return self.watcher is not None and self.watcher.is_online()
 
     def _snapshot(self) -> dict | None:
-        # MHW 与 L4D2 同时在跑时优先有状态的那个（一般只会开一个游戏）
-        for w in (self.mhw, self.watcher):
+        # 三个数据源同时在跑时优先有状态的那个（一般只会开一个游戏）
+        for w in (self.mhw, self.gta5, self.watcher):
             if w is not None and w.is_online() and getattr(w, "state", None):
                 return dict(w.state)
         return None

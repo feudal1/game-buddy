@@ -63,14 +63,17 @@ class BuddyBrain:
             "两行意思一致。不要 markdown、不要括号注释。"
         )
         if state:
+            from gta5_reader import gta5_state_summary
             from mhw_reader import mhw_state_summary
             from watcher import state_summary
 
-            summary = (
-                mhw_state_summary(state)
-                if state.get("game") == "mhw"
-                else state_summary(state)
-            )
+            game = state.get("game")
+            if game == "mhw":
+                summary = mhw_state_summary(state)
+            elif game == "gta5":
+                summary = gta5_state_summary(state)
+            else:
+                summary = state_summary(state)
             base += f"\n\n[实时战况] {summary}"
         return base
 

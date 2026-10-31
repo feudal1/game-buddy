@@ -61,6 +61,8 @@ DEFAULTS: dict[str, Any] = {
     },
     # 怪物猎人：世界（MHW）实时数据：ctypes 读内存，特征码来自 HunterPie/longinus
     "mhw": {"enabled": True, "poll_sec": 2.0},
+    # GTA5 增强版（仅故事模式）：state_file 由 install_gta5.py 写入实际路径
+    "gta5": {"enabled": True, "poll_sec": 1.0, "state_file": ""},
     # 连麦循环（仅 ai_mode=proxy 时生效）：小悠每段话读完后，读最新战况继续说
     # mode: always = 一直接着说；off = 不主动说话（默认，只回应热键唤起）
     "speak_loop": {"mode": "off", "min_gap_sec": 18},

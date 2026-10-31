@@ -6,3 +6,4 @@ app/smoke.out
 *.smx
 app/diag.out
 *.out
+plugin/_build/
