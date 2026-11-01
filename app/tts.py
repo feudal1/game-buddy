@@ -183,8 +183,10 @@ class Speaker:
 
     def _speak_gsv(self, text: str) -> None:
         url = self.cfg.get("gsv_url", "http://127.0.0.1:8791").rstrip("/") + "/speak"
-        body = urllib.parse.urlencode({"text": text}).encode("utf-8")
-        req = urllib.request.Request(url, data=body, method="POST")
+        # gsv_lite_server /speak 收 JSON（表单编码是旧协议，现在 400）
+        body = json.dumps({"text": text}, ensure_ascii=False).encode("utf-8")
+        req = urllib.request.Request(url, data=body, method="POST",
+                                     headers={"Content-Type": "application/json"})
         with urllib.request.urlopen(req, timeout=600) as r:
             r.read()
 
