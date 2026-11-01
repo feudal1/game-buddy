@@ -7,3 +7,4 @@ app/smoke.out
 app/diag.out
 *.out
 plugin/_build/
+app/autoshots/

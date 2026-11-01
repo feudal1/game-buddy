@@ -60,7 +60,7 @@ GTA5：进故事模式后游戏根目录出现 `game_buddy_state_gta5.json` 且�
 - `tts.provider`：`auto`(默认) / `gsv`(8790 lite) / `gsvrole`(9880 api_role) / `sapi` / `off`
 - `speak_loop.mode`：`always`=读完接着聊（默认）；`off`=只在战况事件时说话
 - `min_auto_interval_sec`：事件吐槽最小间隔；`context_reset_minutes`：上下文重置周期
-- `auto_chat_minutes`：自动巡视——游戏在线时每 N 分钟全屏截图看一眼 + 主动说一句（0=关；zcode 模式上字幕，proxy 模式走小悠语音）
+- `auto_chat_minutes`：自动巡视——游戏在线时每 N 分钟全屏截图看一眼 + 主动说一句（0=关；直连智谱 GLM 视觉，回复上字幕+天津风朗读）。每轮截图和台词自动存档：**陪玩记录页 http://127.0.0.1:8797/**（暗色卡片流，30s 自动刷新，最多留 200 条）
 
 外部程序推字幕：往 `127.0.0.1:8796` 发 UTF-8，纯文本或 `{"cmd":"show","text":"..."}`。
 

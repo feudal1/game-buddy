@@ -219,6 +219,14 @@ class BuddyApp:
         threading.Thread(target=self._ai_worker, daemon=True, name="gb-ai").start()
         threading.Thread(target=self._tts_worker, daemon=True, name="gb-tts").start()
 
+        # ---- 陪玩记录页（截图+台词存档查看）----
+        try:
+            from autoshots import start_server
+
+            start_server(8797)
+        except Exception as e:  # noqa: BLE001
+            log(f"陪玩记录页不可用: {e}")
+
         # ---- 自动巡视：每 N 分钟截图看一眼，主动说一句（游戏在线时）----
         self._last_auto_chat = 0.0
         auto_min = float(self.cfg.get("auto_chat_minutes") or 0)
@@ -461,6 +469,15 @@ class BuddyApp:
         self.ui.put(("text", {"text": f"小悠：{zh}", "sub_id": sub_id,
                               "wait_voice": bool(ja)}))
         self.speak_q.put((sub_id, ja))
+        # 落盘到陪玩记录页
+        try:
+            from autoshots import record
+
+            snap = self._snapshot() or {}
+            record(img, zh, ja, str(snap.get("game", "")),
+                   state_summary_for(snap))
+        except Exception as e:  # noqa: BLE001
+            log(f"巡视记录落盘失败: {e}")
 
     # ---------------- AI 线程 ----------------
 

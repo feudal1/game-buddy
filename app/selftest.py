@@ -291,6 +291,37 @@ def main() -> None:
         except AIOnlineError:
             pass
 
+        # 3.13) 陪玩记录：落盘 + 页面接口（DIR 指到临时目录，不碰真实数据）
+        import io as _io
+        import urllib.request as _ureq
+
+        import autoshots
+
+        autoshots.DIR = Path(td) / "shots"
+        autoshots.HISTORY = autoshots.DIR / "history.json"
+        jpeg_b64 = _b64mod.b64encode(raw).decode("ascii")
+        autoshots.record(jpeg_b64, "这波走得妙", "日：ナイス判断。", "gta5",
+                         "游戏:GTA5剧情；角色:富兰克林")
+        autoshots.record("", "只有文字的一条", "", "mhw", "")
+        srv2 = autoshots.start_server(port=0)
+        port2 = srv2.server_address[1]
+        entries = json.loads(_ureq.urlopen(
+            f"http://127.0.0.1:{port2}/api/entries", timeout=10).read())
+        assert entries[0]["zh"] == "只有文字的一条", entries[:2]
+        assert entries[1]["img"].endswith(".jpg"), entries
+        img_bytes = _ureq.urlopen(
+            f"http://127.0.0.1:{port2}/img/{entries[1]['img']}", timeout=10).read()
+        assert img_bytes[:3] == b"\xff\xd8\xff", "图片接口应返回 JPEG"
+        page = _ureq.urlopen(f"http://127.0.0.1:{port2}/", timeout=10).read()
+        assert "陪玩记录".encode() in page, "页面应可访问"
+        # 目录穿越被 basename 消化：逃不出 DIR，外面的文件 404
+        try:
+            _ureq.urlopen(f"http://127.0.0.1:{port2}/img/..%2F..%2Fwin.ini", timeout=10)
+            raise AssertionError("穿越请求应 404")
+        except _ureq.HTTPError as e:
+            assert e.code == 404, e.code
+        srv2.shutdown()
+
         # AI 不在线
         brain_dead = BuddyBrain("http://127.0.0.1:1/api/chat", "x")
         try:
