@@ -221,18 +221,36 @@ static void copy_game_str(char *dst, int cap, const char *src)
 	dst[n] = 0;
 }
 
+// ---- 周期诊断（两个循环共用，10s 一条）----
+static void diag(unsigned long long now)
+{
+	static unsigned long long last = 0;
+	if (now - last < 10000)
+		return;
+	last = now;
+	Player p = N_PLAYER_ID();
+	Ped ped = N_PLAYER_PED_ID();
+	int ped_ok = (ped && N_DOES_ENTITY_EXIST(ped)) ? 1 : 0;
+	char line[160];
+	_snprintf(line, sizeof(line),
+		"diag: sess=%d pid=%d playing=%d ped_ok=%d hp=%d",
+		N_NETWORK_IS_SESSION_STARTED() ? 1 : 0, p,
+		ped_ok ? N_IS_PLAYER_PLAYING(p) : 0, ped_ok,
+		ped_ok ? N_GET_ENTITY_HEALTH(ped) : -1);
+	gb_log(line);
+}
+
 // ---- 采样一个 tick ----
 static void tick(void)
 {
 	if (N_NETWORK_IS_SESSION_STARTED())
 		return; // 进了线上会话：不写（SHV 本身会杀游戏）
 
+	// 注意：PLAYER_ID() 的 0 是合法的本地玩家索引，不能当无效值
 	Player player = N_PLAYER_ID();
-	if (player == 0 || !N_IS_PLAYER_PLAYING(player))
-		return;
 	Ped ped = N_PLAYER_PED_ID();
 	if (ped == 0 || !N_DOES_ENTITY_EXIST(ped))
-		return;
+		return; // 读条/菜单里没有玩家实体
 
 	Snapshot sn;
 	memset(&sn, 0, sizeof(sn));
@@ -381,16 +399,16 @@ static void resolve_paths(void)
 void ScriptMain(void)
 {
 	resolve_paths();
-	gb_log2("gta5_game_state init, tick=", "0");
+	gb_log2("gta5_game_state init", "");
 
-	// 等故事模式加载完成（菜单/读条时玩家不可操作）
+	// 等玩家实体可用（读条/菜单里没有 ped；任务脚本接管时
+	// IS_PLAYER_PLAYING 会 false，所以只认实体存在 + 存活）
 	for (;;)
 	{
 		WAIT(TICK_MS);
-		if (N_NETWORK_IS_SESSION_STARTED())
-			continue; // 线上：绝不写
-		Player p = N_PLAYER_ID();
-		if (p != 0 && N_IS_PLAYER_PLAYING(p))
+		diag(GetTickCount64());
+		Ped ped = N_PLAYER_PED_ID();
+		if (ped && N_DOES_ENTITY_EXIST(ped) && N_GET_ENTITY_HEALTH(ped) > 0)
 			break;
 	}
 
@@ -398,6 +416,7 @@ void ScriptMain(void)
 	memset(&g_cur, 0, sizeof(g_cur));
 	for (;;)
 	{
+		diag(GetTickCount64());
 		tick();
 		WAIT(TICK_MS);
 	}
