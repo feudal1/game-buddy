@@ -182,13 +182,22 @@ class Speaker:
     # gsv-tts-lite（python-tools 常驻推理服务）：POST /speak，服务端播完才返回
 
     def _speak_gsv(self, text: str) -> None:
-        url = self.cfg.get("gsv_url", "http://127.0.0.1:8791").rstrip("/") + "/speak"
-        # gsv_lite_server /speak 收 JSON（表单编码是旧协议，现在 400）
+        # /infer 只合成返回 WAV，本进程播放 —— 输出设备跟着用户会话走，
+        # 不受服务端启动时绑定的设备影响（服务端播放可能无声）
+        url = self.cfg.get("gsv_url", "http://127.0.0.1:8791").rstrip("/") + "/infer"
         body = json.dumps({"text": text}, ensure_ascii=False).encode("utf-8")
         req = urllib.request.Request(url, data=body, method="POST",
                                      headers={"Content-Type": "application/json"})
         with urllib.request.urlopen(req, timeout=600) as r:
-            r.read()
+            raw = r.read()
+            ct = r.headers.get("Content-Type", "")
+        wav = raw
+        if "json" in ct:  # 500 等错误以 JSON 返回
+            obj = json.loads(raw.decode("utf-8"))
+            raise RuntimeError(f"gsv /infer 失败: {str(obj)[:150]}")
+        import winsound
+
+        winsound.PlaySound(wav, winsound.SND_MEMORY)  # 同步：播完才返回
 
     # GPT-SoVITS api_role：POST /ttsrole 拿 wav，本进程同步播放
     def _speak_gsvrole(self, text: str) -> None:
