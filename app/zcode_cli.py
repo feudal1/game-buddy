@@ -32,6 +32,7 @@ def _log(msg: str) -> None:
 
 
 def build_cmd(prompt: str, cli: str, cwd: str, attach_paths: list[str]) -> list[str]:
+    # 无头 --prompt 默认 --mode yolo，MCP 工具自动放行（workspace .mcp.json 挂 gamebuddy）
     cmd = ["node", cli, "--prompt", prompt, "--cwd", cwd, "--no-color"]
     for p in attach_paths:
         cmd += ["--attach", p]

@@ -562,7 +562,8 @@ class BuddyApp:
                 prompt = (
                     f"{prompt}\n\n"
                     f"[实时战况] {summary}\n"
-                    "（用户此刻正在玩上面这个游戏，回答时结合战况/截图，口语一点）"
+                    "（用户此刻正在玩上面这个游戏，回答时结合战况/截图，口语一点。"
+                    "需要更多数据可以用 gamebuddy MCP 的 game_state / recent_shots 工具查）"
                 )
             reply = run_zcode(
                 prompt,
