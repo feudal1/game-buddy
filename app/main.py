@@ -199,7 +199,8 @@ class BuddyApp:
 
         hotkeys: dict[int, tuple[int, list[int]]] = {}
         fallback_letters = "XSBVCDFGHJKLNMPQRTUWYZ"
-        for hid, name in ((HK_INPUT, "input"), (HK_SNIP, "snip")):
+        # 只留 G 一个热键 = 框选看图（X 已并入，不再注册）
+        for hid, name in ((HK_INPUT, "input"),):
             hk = self.cfg["hotkeys"][name]
             mods = (
                 (MOD_CONTROL if hk.get("ctrl") else 0)
@@ -246,7 +247,7 @@ class BuddyApp:
         hk_in = self.cfg["hotkeys"]["input"].get("key", "G")
         hk_sn = self.cfg["hotkeys"]["snip"].get("key", "X")
         self.show_subtitle(
-            opening_text or f"陪玩字幕已启动 · Ctrl+Alt+{hk_in} 说话 · Ctrl+Alt+{hk_sn} 截图问", 8
+            opening_text or f"陪玩字幕已启动 · Ctrl+Alt+{hk_in} 框选看图（Esc=纯文字）", 8
         )
 
     # ---------------- 字幕窗 ----------------
@@ -411,6 +412,8 @@ class BuddyApp:
         finally:
             self._snipping = False
         if not got:
+            # Esc / 异常 → 退回纯文字输入（老 G 流程）
+            self._toggle_input()
             return
         b64, _w, _h = got
         if not self.cfg.get("snip_ask_text", False):
@@ -453,6 +456,23 @@ class BuddyApp:
             if summary:
                 prompt += f"\n\n[实时战况] {summary}"
             self.jobs.put(("autochat", {"text": prompt, "img": img}))
+
+    def _look_call(self, question: str, img: str) -> None:
+        """看图：用户框选的画面 + 可选问题 → 直连 GLM 视觉 → 字幕+语音+记录。"""
+        prompt = "你是用户的游戏陪玩搭档「小悠」，正看到用户框选的游戏画面。"
+        if question.strip():
+            prompt += f"用户的问题：{question.strip()}"
+        else:
+            prompt += "看看画面里正在发生什么，主动说一两句。"
+        prompt += (
+            "结合截图和实时战况，口语回答/吐槽；别复述数字、别用书面语和 markdown。"
+            "输出固定两行：第一行中文字幕；第二行以「日：」开头，"
+            "是第一行内容的自然日语口语（供天津风语音朗读，短句）。"
+        )
+        summary = state_summary_for(self._snapshot())
+        if summary:
+            prompt += f"\n\n[实时战况] {summary}"
+        self._autochat_call(prompt, img)
 
     def _autochat_call(self, text: str, img: str) -> None:
         """自动巡视：直连智谱 GLM（能看图），回复走现有字幕+语音管线。"""
@@ -513,11 +533,11 @@ class BuddyApp:
             if not drained:
                 continue
 
-            # zcode 模式：热键唤起走新 ZCode 会话（文字/截图），战况事件只记录
+            # zcode 模式：热键唤起（G/X 统一看图→GLM 视觉），战况事件只记录
             if zcode_mode:
                 self.pending_events = []
                 for p in snips:
-                    self._zcode_call(p["text"], [p["img"]])
+                    self._look_call(p["text"], p["img"])
                 for text in manuals:
                     self._zcode_call(text)
                 # 自动巡视直连 GLM（zcode 模型无视觉，chat-proxy 又多一跳）
@@ -693,10 +713,8 @@ class BuddyApp:
                 elif kind == "hotkey_map":
                     self._apply_hotkey_map(payload)
                 elif kind == "hotkey":
-                    if payload == HK_SNIP:
-                        self._start_snip()
-                    else:
-                        self._toggle_input()
+                    # G/X 统一成「看图」流程：框选截图→GLM 视觉→字幕+语音
+                    self._start_snip()
         except queue.Empty:
             pass
         self.root.after(80, self._poll_queue)
@@ -704,7 +722,7 @@ class BuddyApp:
     def _apply_hotkey_map(self, mapping: dict[int, str]) -> None:
         self.effective_keys = dict(mapping)
         remaps = []
-        for hid, name in ((HK_INPUT, "说话"), (HK_SNIP, "截图")):
+        for hid, name in ((HK_INPUT, "看图"),):
             want = str(self.cfg["hotkeys"][
                 "input" if hid == HK_INPUT else "snip"
             ].get("key", "")).upper()
