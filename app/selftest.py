@@ -262,6 +262,17 @@ def main() -> None:
         assert "游戏:GTA5剧情" in sysmsg and "ZENTORNO" in sysmsg, sysmsg
         gw.stop()
 
+        # 3.12) 自动巡视：全屏抓图 + 配置项
+        import base64 as _b64mod
+
+        from config import load as _load_cfg
+        assert _load_cfg()["auto_chat_minutes"] >= 0, "配置应含 auto_chat_minutes"
+        from snip import grab_screen_b64
+
+        shot = grab_screen_b64()
+        raw = _b64mod.b64decode(shot)
+        assert raw[:3] == b"\xff\xd8\xff" and len(raw) > 10_000, "应为有效 JPEG"
+
         # AI 不在线
         brain_dead = BuddyBrain("http://127.0.0.1:1/api/chat", "x")
         try:

@@ -65,6 +65,28 @@ def snip_screen(root) -> tuple[str, int, int] | None:
     return (b64, result.get("w", 0), result.get("h", 0)) if b64 else None
 
 
+def grab_screen_b64() -> str:
+    """全屏抓一张 JPEG base64（自动巡视用；不弹窗，可在任意线程调用）。"""
+    from PIL import Image, ImageGrab
+
+    img = ImageGrab.grab(all_screens=True)
+    if img.width > 1280:
+        ratio = 1280 / img.width
+        img = img.resize((1280, int(img.height * ratio)), Image.Resampling.LANCZOS)
+    b64, _, _ = _img_to_jpeg_b64(img)
+    return b64
+
+
+def _img_to_jpeg_b64(img) -> tuple[str, int, int]:
+    import base64
+    import io
+
+    buf = io.BytesIO()
+    img.convert("RGB").save(buf, format="JPEG", quality=85, optimize=True)
+    b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+    return b64, img.width, img.height
+
+
 def _grab(x0: int, y0: int, x1: int, y1: int):
     from PIL import Image, ImageGrab
 
@@ -73,11 +95,4 @@ def _grab(x0: int, y0: int, x1: int, y1: int):
     if img.width > 1280:
         ratio = 1280 / img.width
         img = img.resize((1280, int(img.height * ratio)), Image.Resampling.LANCZOS)
-
-    import base64
-    import io
-
-    buf = io.BytesIO()
-    img.convert("RGB").save(buf, format="JPEG", quality=85, optimize=True)
-    b64 = base64.b64encode(buf.getvalue()).decode("ascii")
-    return b64, img.width, img.height
+    return _img_to_jpeg_b64(img)

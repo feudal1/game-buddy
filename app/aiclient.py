@@ -11,8 +11,6 @@ import json
 import time
 import urllib.request
 
-from watcher import state_summary
-
 HISTORY_KEEP = 12  # 重置前最多带多少条历史（user+assistant 合计）
 
 
@@ -40,6 +38,20 @@ def split_reply(reply: str) -> tuple[str, str]:
     return (zh or reply.strip(), ja)
 
 
+def state_summary_for(state: dict | None) -> str:
+    """按 game 字段选对应的战况摘要（gta5/mhw/l4d2）；空状态返回空串。"""
+    if not state:
+        return ""
+    if state.get("game") == "mhw":
+        from mhw_reader import mhw_state_summary
+        return mhw_state_summary(state)
+    if state.get("game") == "gta5":
+        from gta5_reader import gta5_state_summary
+        return gta5_state_summary(state)
+    from watcher import state_summary
+    return state_summary(state)
+
+
 class BuddyBrain:
     def __init__(self, chat_url: str, persona: str, reset_minutes: int = 60,
                  provider: str = "zcode"):
@@ -63,18 +75,7 @@ class BuddyBrain:
             "两行意思一致。不要 markdown、不要括号注释。"
         )
         if state:
-            from gta5_reader import gta5_state_summary
-            from mhw_reader import mhw_state_summary
-            from watcher import state_summary
-
-            game = state.get("game")
-            if game == "mhw":
-                summary = mhw_state_summary(state)
-            elif game == "gta5":
-                summary = gta5_state_summary(state)
-            else:
-                summary = state_summary(state)
-            base += f"\n\n[实时战况] {summary}"
+            base += f"\n\n[实时战况] {state_summary_for(state)}"
         return base
 
     def chat(
