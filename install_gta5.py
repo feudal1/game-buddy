@@ -6,8 +6,9 @@
   python install_gta5.py --uninstall    # 移除 3 个文件，恢复 GTA Online
 
 做什么：
-  1. 下载/解压 ScriptHookV 本体（dev-c.com，带 Referer 才能下）→ dinput8.dll +
-     ScriptHookV.dll + args.txt（-nobattleye，故事模式免手动关 BattlEye）放进游戏根目录
+  1. 下载/解压 ScriptHookV 本体（dev-c.com，带 Referer 才能下）→ ScriptHookV.dll +
+     xinput1_4.dll（Enhanced 版的 .asi 加载器，Legacy 才用 dinput8.dll，两者别共存）+
+     args.txt（-nobattleye，故事模式免手动关 BattlEye）放进游戏根目录
   2. 下载/解压 ScriptHookV SDK 到 plugin/_build/shv_sdk，用本机 MSVC 编译
      plugin/gta5_game_state.cpp → gta5_game_state.asi 放进游戏根目录
   3. 把状态文件路径写进 app/config.json 的 gta5.state_file
@@ -46,7 +47,8 @@ SHV_SDK_ZIP_URL = "https://www.dev-c.com/files/ScriptHookV_SDK_1.0.617.1a.zip"
 SHV_SUPPORTED_ENHANCED = "1.0.1158.13"
 
 # 往游戏根目录放的文件（--uninstall 按此清理；args.txt 含 -nobattleye 才删）
-SHV_FILES = ["dinput8.dll", "ScriptHookV.dll"]
+# Enhanced 用 xinput1_4 加载器；dinput8 是 Legacy 的，留着一起清理防冲突
+SHV_FILES = ["xinput1_4.dll", "dinput8.dll", "ScriptHookV.dll"]
 ARGS_FILE = "args.txt"
 
 
@@ -239,7 +241,7 @@ def main() -> None:
     BUILD_DIR.mkdir(parents=True, exist_ok=True)
 
     # 1) SHV 本体 → 游戏根目录 3 个文件
-    shv_present = (game_dir / "ScriptHookV.dll").exists() and (game_dir / "dinput8.dll").exists()
+    shv_present = (game_dir / "ScriptHookV.dll").exists() and (game_dir / "xinput1_4.dll").exists()
     if shv_present and not args.force:
         log("ScriptHookV 已就位，跳过下载（--force 可强制重装）")
     else:
@@ -248,7 +250,7 @@ def main() -> None:
             with zipfile.ZipFile(zip_path) as z:
                 names = z.namelist()
                 for member, target in (
-                    ("bin/dinput8.dll", "dinput8.dll"),
+                    ("bin/xinput1_4.dll", "xinput1_4.dll"),
                     ("bin/ScriptHookV.dll", "ScriptHookV.dll"),
                     ("bin/args.txt", ARGS_FILE),
                 ):
@@ -257,7 +259,10 @@ def main() -> None:
                         raise SystemExit(f"[install] SHV zip 里找不到 {member}")
                     z.extract(hit, td)
                     shutil.copyfile(Path(td) / hit, game_dir / target)
-        log("ScriptHookV 本体就位（dinput8.dll + ScriptHookV.dll + args.txt[-nobattleye]）")
+        stray = game_dir / "dinput8.dll"
+        if stray.exists():
+            stray.unlink()  # Legacy 加载器，与 xinput1_4 共存会双加载
+        log("ScriptHookV 本体就位（xinput1_4.dll + ScriptHookV.dll + args.txt[-nobattleye]）")
 
     # 2) SDK → plugin/_build/shv_sdk
     if (BUILD_DIR / "shv_sdk" / "inc" / "main.h").exists() and not args.force:
