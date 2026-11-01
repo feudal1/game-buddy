@@ -546,14 +546,26 @@ class BuddyApp:
                 self._call(self._loop_prompt(), manual=False, requeue_on_fail=False)
 
     def _zcode_call(self, text: str, images: list[str] | None = None) -> None:
-        """唤起 → 全新 ZCode 会话（cwd=E:/code），回复上字幕；不朗读。"""
+        """唤起 → 全新 ZCode 会话（cwd=E:/code），回复上字幕；不朗读。
+
+        自动带当前游戏上下文：监视器识别到哪个游戏在线（L4D2/MHW/GTA5），
+        就把它的战况摘要拼进 prompt，ZCode 不用问也知道用户在玩什么。
+        """
         zc = self.cfg.get("zcode") or {}
         try:
             from zcode_cli import DEFAULT_CLI, DEFAULT_CWD, run_zcode
 
             self.ui.put(("notice", "（ZCode 处理中…）"))
+            prompt = text or "（截图）看看这是什么情况"
+            summary = state_summary_for(self._snapshot())
+            if summary:
+                prompt = (
+                    f"{prompt}\n\n"
+                    f"[实时战况] {summary}\n"
+                    "（用户此刻正在玩上面这个游戏，回答时结合战况/截图，口语一点）"
+                )
             reply = run_zcode(
-                text or "（截图）看看这是什么情况",
+                prompt,
                 images=images,
                 cwd=zc.get("cwd", DEFAULT_CWD),
                 cli=zc.get("cli", DEFAULT_CLI),
