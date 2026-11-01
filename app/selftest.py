@@ -262,7 +262,7 @@ def main() -> None:
         assert "游戏:GTA5剧情" in sysmsg and "ZENTORNO" in sysmsg, sysmsg
         gw.stop()
 
-        # 3.12) 自动巡视：全屏抓图 + 配置项
+        # 3.12) 自动巡视：全屏抓图 + 配置项 + GLM 直连错误路径
         import base64 as _b64mod
 
         from config import load as _load_cfg
@@ -272,6 +272,24 @@ def main() -> None:
         shot = grab_screen_b64()
         raw = _b64mod.b64decode(shot)
         assert raw[:3] == b"\xff\xd8\xff" and len(raw) > 10_000, "应为有效 JPEG"
+
+        from aiclient import DirectGLM
+
+        glm_bad = DirectGLM(base_url="http://127.0.0.1:1", model="m",
+                            key_file=str(Path(td) / "no_key.json"))
+        try:
+            glm_bad.chat("hi")
+            raise AssertionError("key 文件缺失应抛 AIOnlineError")
+        except AIOnlineError:
+            pass
+        glm_dead = DirectGLM(base_url="http://127.0.0.1:1", model="m",
+                             key_file=str(Path(td) / "k.json"))
+        (Path(td) / "k.json").write_text('{"apiKey":"test"}', encoding="utf-8")
+        try:
+            glm_dead.chat("hi")
+            raise AssertionError("连接失败应抛 AIOnlineError")
+        except AIOnlineError:
+            pass
 
         # AI 不在线
         brain_dead = BuddyBrain("http://127.0.0.1:1/api/chat", "x")

@@ -52,6 +52,66 @@ def state_summary_for(state: dict | None) -> str:
     return state_summary(state)
 
 
+class DirectGLM:
+    """智谱 GLM 直连（自动巡视用）：OpenAI 兼容 /chat/completions，支持图片。
+
+    key 复用工作助手「AI 模型 Key 设置」写在本机的 zcode-config.json，
+    每次调用现读（工作助手改 key 即时生效）；本仓库不存任何密钥。
+    """
+
+    def __init__(self, base_url: str, model: str, key_file: str):
+        self.base_url = base_url.rstrip("/")
+        self.model = model
+        self.key_file = key_file
+
+    def _load_key(self) -> str:
+        try:
+            import json as _json
+            from pathlib import Path as _Path
+
+            data = _json.loads(_Path(self.key_file).read_text(encoding="utf-8"))
+            key = str(data.get("apiKey") or "").strip()
+        except Exception as e:  # noqa: BLE001
+            raise AIOnlineError(f"GLM key 文件读不到（{self.key_file}）: {e}") from e
+        if not key:
+            raise AIOnlineError(f"GLM key 文件里没有 apiKey（{self.key_file}）")
+        return key
+
+    def chat(self, text: str, images: list[str] | None = None) -> str:
+        """一轮对话；images 是 JPEG base64 列表。失败抛 AIOnlineError。"""
+        content: list[dict] = [{"type": "text", "text": text}]
+        for b64 in images or []:
+            content.append(
+                {"type": "image_url",
+                 "image_url": {"url": f"data:image/jpeg;base64,{b64}"}}
+            )
+        payload = json.dumps(
+            {"model": self.model, "messages": [{"role": "user", "content": content}]},
+            ensure_ascii=False,
+        ).encode("utf-8")
+        req = urllib.request.Request(
+            f"{self.base_url}/chat/completions",
+            data=payload,
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {self._load_key()}",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=120) as r:
+                data = json.loads(r.read().decode("utf-8"))
+        except Exception as e:  # noqa: BLE001
+            raise AIOnlineError(f"GLM 直连失败: {e}") from e
+        try:
+            reply = (data["choices"][0]["message"]["content"] or "").strip()
+        except (KeyError, IndexError, TypeError) as e:
+            raise AIOnlineError(f"GLM 回复格式异常: {str(data)[:200]}") from e
+        if not reply:
+            raise AIOnlineError("GLM 回复为空")
+        return reply
+
+
 class BuddyBrain:
     def __init__(self, chat_url: str, persona: str, reset_minutes: int = 60,
                  provider: str = "zcode"):

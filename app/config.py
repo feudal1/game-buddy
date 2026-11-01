@@ -40,8 +40,14 @@ DEFAULTS: dict[str, Any] = {
     # 事件触发的自动吐槽最小间隔（秒）；主动说话（热键）不受限
     "min_auto_interval_sec": 90,
     # 自动巡视：游戏在线时每 N 分钟全屏截图看一眼 + 主动说一句（0=关）。
-    # zcode 模式上字幕（不朗读）；proxy 模式走小悠语音。app/config.json 里设 5 启用
+    # 直连智谱 GLM（glm_api，能看图），回复上字幕 + 天津风朗读；config.json 设 5 启用
     "auto_chat_minutes": 0,
+    "glm_api": {
+        "base_url": "https://open.bigmodel.cn/api/paas/v4",
+        "model": "glm-5.3-flash",
+        # key 复用工作助手「AI 模型 Key 设置」的本机文件，不在这里存密钥
+        "key_file": "E:/code/ts-assistant/.local/zcode-config.json",
+    },
     # 对话上下文多久重置一次（分钟）；战况数字每次现拼，重置不影响
     "context_reset_minutes": 60,
     # TTS：见 app/tts.py。auto = 天津风GSV推理子进程 → gsv-lite(8791) → api_role(9880) → SAPI 兜底

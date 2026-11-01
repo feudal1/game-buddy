@@ -26,7 +26,8 @@ import time
 from pathlib import Path
 
 import config as cfgmod
-from aiclient import AIOnlineError, BuddyBrain, split_reply, state_summary_for
+from aiclient import (AIOnlineError, BuddyBrain, DirectGLM, split_reply,
+                      state_summary_for)
 from tts import Speaker
 from watcher import Watcher
 
@@ -222,6 +223,13 @@ class BuddyApp:
         self._last_auto_chat = 0.0
         auto_min = float(self.cfg.get("auto_chat_minutes") or 0)
         if auto_min > 0:
+            glm_cfg = self.cfg.get("glm_api") or {}
+            self.glm = DirectGLM(
+                base_url=glm_cfg.get("base_url", "https://open.bigmodel.cn/api/paas/v4"),
+                model=glm_cfg.get("model", "glm-5.3-flash"),
+                key_file=glm_cfg.get(
+                    "key_file", "E:/code/ts-assistant/.local/zcode-config.json"),
+            )
             self._auto_chat_sec = auto_min * 60
             threading.Thread(target=self._auto_chat_loop, daemon=True,
                              name="gb-auto").start()
@@ -410,7 +418,7 @@ class BuddyApp:
     def _auto_chat_loop(self) -> None:
         """游戏在线时每 auto_chat_minutes 分钟：全屏截图 + 战况摘要 → 主动说一句。"""
         gap = self._auto_chat_sec
-        log(f"自动巡视: 每 {gap / 60:.0f} 分钟截图说一句")
+        log(f"自动巡视: 每 {gap / 60:.0f} 分钟截图说一句（直连 GLM）")
         while True:
             time.sleep(min(5.0, gap))
             now = time.time()
@@ -427,14 +435,32 @@ class BuddyApp:
             except Exception as e:  # noqa: BLE001
                 log(f"自动巡视截图失败: {e}")
             prompt = (
-                "（自动巡视）看一眼当前游戏画面，结合实时战况自然地说一两句口语："
-                "可以吐槽画面里正在发生的事、提醒危险或给一句建议；"
-                "别复述数字、别列清单、别用书面语。"
+                "你是用户的游戏陪玩搭档「小悠」，正看到用户的游戏画面。"
+                "结合截图和实时战况，自然地说一两句口语：吐槽画面里正在发生的事、"
+                "提醒危险或给一句建议；别复述数字、别列清单、别用书面语和 markdown。"
+                "输出固定两行：第一行中文字幕；第二行以「日：」开头，"
+                "是第一行内容的自然日语口语（供天津风语音朗读，短句）。"
             )
             summary = state_summary_for(self._snapshot())
             if summary:
                 prompt += f"\n\n[实时战况] {summary}"
             self.jobs.put(("autochat", {"text": prompt, "img": img}))
+
+    def _autochat_call(self, text: str, img: str) -> None:
+        """自动巡视：直连智谱 GLM（能看图），回复走现有字幕+语音管线。"""
+        try:
+            reply = self.glm.chat(text, [img] if img else None)
+        except AIOnlineError as e:
+            log(f"自动巡视失败: {e}")
+            self.ui.put(("notice", f"（自动巡视失败: {str(e)[:100]}）"))
+            return
+        log(f"自动巡视回复全文:\n{reply}")
+        zh, ja = split_reply(reply)
+        self._sub_seq += 1
+        sub_id = self._sub_seq
+        self.ui.put(("text", {"text": f"小悠：{zh}", "sub_id": sub_id,
+                              "wait_voice": bool(ja)}))
+        self.speak_q.put((sub_id, ja))
 
     # ---------------- AI 线程 ----------------
 
@@ -470,16 +496,16 @@ class BuddyApp:
             if not drained:
                 continue
 
-            # zcode 模式：响应热键唤起（文字/截图→新 ZCode 会话）+ 自动巡视
+            # zcode 模式：热键唤起走新 ZCode 会话（文字/截图），战况事件只记录
             if zcode_mode:
-                self.pending_events = []  # 战况事件只记录不触发
+                self.pending_events = []
                 for p in snips:
                     self._zcode_call(p["text"], [p["img"]])
                 for text in manuals:
                     self._zcode_call(text)
+                # 自动巡视直连 GLM（zcode 模型无视觉，chat-proxy 又多一跳）
                 for p in autochats:
-                    self._zcode_call(p["text"],
-                                     [p["img"]] if p.get("img") else None)
+                    self._autochat_call(p["text"], p.get("img", ""))
                 continue
 
             # 优先级：截图问话 > 文字主动 > 自动巡视 > 战况事件 > 连麦续说
@@ -489,9 +515,7 @@ class BuddyApp:
             for text in manuals:
                 self._call(f"（用户说）{text}", manual=True, requeue_on_fail=False)
             for p in autochats:
-                self._call(p["text"], manual=False,
-                           images=[p["img"]] if p.get("img") else None,
-                           requeue_on_fail=False)
+                self._autochat_call(p["text"], p.get("img", ""))
 
             now = time.time()
             if self.pending_events and now - self.last_auto >= auto_gap:
