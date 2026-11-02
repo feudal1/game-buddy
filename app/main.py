@@ -32,6 +32,7 @@ from tts import Speaker
 from watcher import Watcher
 
 GB_PORT = 8796
+IDLE_CAM_LABEL = "闲时·摄像头"  # 记录页标签 / autochat 任务标记
 BG = "black"          # 透明色键
 FILL = "#FFD54A"      # 歌词金黄
 OUTLINE = "#101010"
@@ -246,7 +247,16 @@ class BuddyApp:
 
         # ---- 闲时看一眼：游戏离线时每 N 分钟用转头摄像头看看用户在干嘛 ----
         idle_cfg = self.cfg.get("idle_cam") or {}
-        if float(idle_cfg.get("minutes") or 0) > 0:
+        self._idle_gap = float(idle_cfg.get("minutes") or 0) * 60
+        self._idle_next_at = time.time() + self._idle_gap  # 先等满一个周期
+        self._idle_busy = False  # 从拍照到小悠说完这一轮
+        try:
+            from autoshots import set_status_provider
+
+            set_status_provider(self._idle_cam_status)  # 8797 /api/idle-cam → 任务栏倒计时
+        except Exception as e:  # noqa: BLE001
+            log(f"闲时状态接口不可用: {e}")
+        if self._idle_gap > 0:
             threading.Thread(target=self._idle_cam_loop, daemon=True,
                              name="gb-idlecam").start()
 
@@ -467,45 +477,52 @@ class BuddyApp:
     def _idle_cam_loop(self) -> None:
         """游戏离线时每 idle_cam.minutes 分钟：转头摄像头拍一张 → 看看用户在干嘛，主动说一句。"""
         cfg = self.cfg.get("idle_cam") or {}
-        gap = float(cfg.get("minutes") or 0) * 60
+        gap = self._idle_gap
         angle = cfg.get("angle")
         log(f"闲时看一眼: 游戏离线时每 {gap / 60:.0f} 分钟用摄像头 {cfg.get('url')} 看看用户"
             f"（{'先以 %s°/s 转到 %s°' % (cfg.get('speed', 5), angle) if angle is not None else '镜头停哪拍哪'}"
             "，直连 GLM；手动触发往 8796 发 {\"cmd\":\"idle_look\"}）")
-        last = time.time()  # 开机随工作助手拉起，别一登录就拍：先等满一个周期
         fails = 0
         while True:
             time.sleep(min(5.0, gap))
             now = time.time()
-            if now - last < gap:
+            if now < self._idle_next_at or self._idle_busy:
                 continue
             if self._game_online():
                 continue  # 在游戏里由自动巡视（截屏）负责，退出游戏后到点就看
             if self._idle_cam_look("auto"):
-                fails = 0
-                last = now
+                fails = 0  # 成功时 _idle_cam_look 已把下次时间推到 now+gap
             else:
                 fails += 1
                 # 第一次没拍到多半是工作助手页面正在推流占着摄像头：2 分钟后再试一次；
                 # 连着失败（板子掉线）就等下个周期，别刷日志
-                last = now - gap + 120 if fails == 1 else now
+                self._idle_next_at = now + (120 if fails == 1 else gap)
 
     def _idle_cam_look(self, reason: str = "auto") -> bool:
         """转头摄像头拍一张 → 排进 autochat 任务（字幕+朗读+记录页）。返回是否拍到。
 
         reason=manual 是 8796 口 {"cmd":"idle_look"} 手动触发：不管游戏在不在线都拍，失败上字幕提示。
+        拍到就把下一次自动看的时间推到 now+gap（手动看过了就别两分钟后又来一次）。
         """
         from camera import snap_b64
 
+        if self._idle_busy:
+            if reason == "manual":
+                self.ui.put(("notice", "（上一眼还没看完）"))
+            return False
+        self._idle_busy = True
         cfg = self.cfg.get("idle_cam") or {}
         try:
             img = snap_b64(str(cfg.get("url") or ""), cfg.get("angle"),
                            speed=int(cfg.get("speed") or 5))
         except Exception as e:  # noqa: BLE001
+            self._idle_busy = False
             log(f"闲时看一眼拍照失败[{reason}]: {e}")
             if reason == "manual":
                 self.ui.put(("notice", f"（摄像头没拍到: {str(e)[:80]}）"))
             return False
+        if self._idle_gap > 0:
+            self._idle_next_at = time.time() + self._idle_gap
         prompt = (
             "你是用户的陪玩搭档「小悠」，用户现在没在打游戏。这张照片是你装在桌边"
             "转头摄像头上拍到的用户现场（可能在办公、吃饭、看手机、发呆，也可能不在座位）。"
@@ -514,8 +531,24 @@ class BuddyApp:
             "输出固定两行：第一行中文字幕；第二行以「日：」开头，"
             "是第一行内容的自然日语口语（供天津风语音朗读，短句）。"
         )
-        self.jobs.put(("autochat", {"text": prompt, "img": img, "label": "闲时·摄像头"}))
+        self.jobs.put(("autochat", {"text": prompt, "img": img, "label": IDLE_CAM_LABEL}))
         return True
+
+    def _idle_cam_status(self) -> dict:
+        """给 8797 /api/idle-cam（任务栏倒计时）：下次看的时间、是否在游戏里、是否正在看。"""
+        cfg = self.cfg.get("idle_cam") or {}
+        now = time.time()
+        enabled = self._idle_gap > 0
+        return {
+            "enabled": enabled,
+            "minutes": self._idle_gap / 60,
+            "next_at": self._idle_next_at if enabled else None,
+            "seconds_left": max(0, int(self._idle_next_at - now)) if enabled else None,
+            "game_online": self._game_online(),  # 在游戏里到点也不看，倒计时归零后等退出游戏
+            "busy": self._idle_busy,
+            "url": cfg.get("url"),
+            "angle": cfg.get("angle"),
+        }
 
     def _look_call(self, question: str, img: str) -> None:
         """看图：用户框选的画面 + 可选问题 → 直连 GLM 视觉 → 字幕+语音+记录。"""
@@ -536,6 +569,13 @@ class BuddyApp:
 
     def _autochat_call(self, text: str, img: str, label: str = "") -> None:
         """自动巡视：直连智谱 GLM（能看图），回复走现有字幕+语音管线。"""
+        try:
+            self._autochat_call_inner(text, img, label)
+        finally:
+            if label == IDLE_CAM_LABEL:
+                self._idle_busy = False  # 回复到了（或失败了）这一轮才算完
+
+    def _autochat_call_inner(self, text: str, img: str, label: str) -> None:
         try:
             reply = self.glm.chat(text, [img] if img else None)
         except AIOnlineError as e:

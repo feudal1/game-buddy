@@ -3,6 +3,7 @@
 数据：app/autoshots/<时间戳>.jpg + history.json（最新在前，最多保留 KEEP 条）
 页面：http://127.0.0.1:8797/ （暗色卡片流，30 秒自动刷新）
 接口：GET /api/entries（JSON）· GET /img/<文件名>（JPEG）
+      GET /api/idle-cam（闲时看一眼倒计时状态，main 注入 provider；给任务栏显示用）
 """
 from __future__ import annotations
 
@@ -12,13 +13,21 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Callable
 
 DIR = Path(__file__).with_name("autoshots")
 HISTORY = DIR / "history.json"
 KEEP = 200  # 最多保留多少条（旧文件连带删除）
 _lock = threading.Lock()
+_status_provider: Callable[[], dict] | None = None
 
 GAME_NAMES = {"gta5": "GTA5剧情", "mhw": "怪猎世界", "l4d2": "求生之路"}
+
+
+def set_status_provider(fn: Callable[[], dict] | None) -> None:
+    """注入 /api/idle-cam 的数据来源（main 的 _idle_cam_status）。"""
+    global _status_provider
+    _status_provider = fn
 
 
 def record(img_b64: str, zh: str, ja: str, game: str, state: str) -> dict:
@@ -134,6 +143,10 @@ def _make_handler():
                 elif path == "/api/entries":
                     body = json.dumps(history(), ensure_ascii=False).encode("utf-8")
                     self._reply(200, "application/json; charset=utf-8", body)
+                elif path == "/api/idle-cam":
+                    data = _status_provider() if _status_provider else {"enabled": False}
+                    body = json.dumps(data, ensure_ascii=False).encode("utf-8")
+                    self._reply(200, "application/json; charset=utf-8", body)
                 elif path.startswith("/img/"):
                     name = Path(path[5:]).name  # 只取文件名，防目录穿越
                     f = DIR / name
@@ -153,6 +166,9 @@ def _make_handler():
             self.send_response(code)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
+            # 只绑 127.0.0.1；放开跨域让 5173 任务栏页/工作助手直接读接口
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(body)
 

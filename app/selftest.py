@@ -320,6 +320,14 @@ def main() -> None:
             raise AssertionError("穿越请求应 404")
         except _ureq.HTTPError as e:
             assert e.code == 404, e.code
+        # /api/idle-cam：provider 注入 + CORS（任务栏倒计时读这个）
+        autoshots.set_status_provider(lambda: {"enabled": True, "seconds_left": 42, "busy": False})
+        resp = _ureq.urlopen(f"http://127.0.0.1:{port2}/api/idle-cam", timeout=10)
+        assert resp.headers.get("Access-Control-Allow-Origin") == "*", "接口应放开跨域"
+        assert json.loads(resp.read())["seconds_left"] == 42
+        autoshots.set_status_provider(None)
+        assert json.loads(_ureq.urlopen(
+            f"http://127.0.0.1:{port2}/api/idle-cam", timeout=10).read()) == {"enabled": False}
         srv2.shutdown()
 
         # 3.14) 闲时看一眼：假舵机板（/snap /move）+ 半路断连重试 + busy/掉线错误路径

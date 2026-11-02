@@ -17,4 +17,5 @@
 - 每小时上下文重置在 `aiclient.py`；连麦循环（读完→读战况→继续说）在 `main.py` 的 voice_done 链，别把它改成定时轮询。
 - 闲时看一眼（`idle_cam`）：游戏离线时每 N 分钟用 ts-assistant 简易机器人板的转头摄像头拍一张（`app/camera.py`，板端 `http://192.168.1.50:8080`，接口正本 `<url>/info`：/snap /move /status），走和 auto_chat 同一条 `("autochat", ...)` 任务 → `_autochat_call` → 直连 GLM 视觉 → 字幕+朗读+8797 记录。板子单任务固件：工作助手页面推流时 /snap 503 busy，照常跳过；偶发半路断连（IncompleteRead）`snap_b64` 自带一次重试。不要改成直连板子 /stream 抓帧。
 - 转头限速：固件 `/move` 的 speed 单位是 °/s（duration=span/speed，int，最小 1），**用户要求 ≤5°/s**，`camera.move` 默认 5、`idle_cam.speed` 可调，客户端超时按最坏 180° 行程算（5°/s → 46s），别用固定短超时掐断。手动触发入口 8796 `{"cmd":"idle_look"}` → `_idle_cam_look("manual")`，不看游戏在线状态。
+- 闲时倒计时状态：`self._idle_next_at / _idle_busy / _idle_gap` 在 main，经 `autoshots.set_status_provider` 暴露为 8797 `GET /api/idle-cam`（CORS *），ts-assistant 任务栏条「AI看摄像头」徽章读它（经 chat-proxy `/api/game-buddy/idle-cam` 透传）。拍到就把 next_at 推到 now+gap（手动看过也重计时）；busy 从拍照持续到 `_autochat_call` 回复/失败（label==IDLE_CAM_LABEL 时 finally 清）。
 - TTS 8791（gsv-tts-lite，`python-tools/gsv_lite.bat`）**开机没人拉起**（start-on-boot.ps1 只起工作助手+game-buddy），config `tts.provider=gsv` 钉死时它不在就全程无声只上字幕；排查无声先 `netstat` 看 8791。
