@@ -25,7 +25,7 @@ GAME_NAMES = {"gta5": "GTA5剧情", "mhw": "怪猎世界", "l4d2": "求生之路
 
 
 def set_status_provider(fn: Callable[[], dict] | None) -> None:
-    """注入 /api/idle-cam 的数据来源（main 的 _idle_cam_status）。"""
+    """注入 /api/idle-cam 的数据来源（main 的 _buddy_status）。"""
     global _status_provider
     _status_provider = fn
 

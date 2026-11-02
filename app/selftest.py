@@ -329,23 +329,34 @@ def main() -> None:
         except AIOnlineError:
             pass
 
-        # 3.12b) AI陪玩自适应频率：看到人加快/没看到放慢，「第一次」影响更大，用户说话加快，夹 [1, 10] 分钟
+        # 3.12b) AI陪玩统一自适应节奏：看到 ÷2 / 没看到 ×2，「第一次」变化回 pivot 20 分钟，
+        #        用户说话 = 看到，夹 [1 分钟, 12 小时]
         from cadence import AdaptiveCadence
 
-        cad = AdaptiveCadence(start=60)
-        assert cad.gap == 60 and cad.last_seen is None
-        assert cad.observe(False) == 120, "第一次没看到：×2"
-        assert cad.observe(False) == 180, "连续没看到：×1.5"
-        assert cad.observe(False) == 270
-        assert cad.observe(None) == 270 and cad.last_seen is False, "没拍到照片：频率不变"
-        assert cad.observe(True) == 270 / 4, "第一次看到：÷4"
-        assert cad.observe(True) == 60, "连续看到 ÷1.3 后夹到最快 1 分钟"
-        assert cad.observe(False) == 120, "刚从看到变没看到：又是第一次 ×2"
-        assert cad.user_spoke() == 60 and cad.last_seen is False, "用户说话 ÷4，不改看没看到"
+        cad = AdaptiveCadence(start=1200)
+        assert cad.gap == 1200 and cad.last_seen is None
+        assert cad.observe(False) == 1200, "开机第一次没看到：回到 pivot 20 分钟"
+        assert cad.observe(False) == 2400, "连续没看到：×2"
+        assert cad.observe(False) == 4800
+        assert cad.observe(None) == 4800 and cad.last_seen is False, "没拍到/不确定：频率不变"
+        assert cad.observe(True) == 1200, "刚从没看到变看到：回到 pivot"
+        assert cad.observe(True) == 600, "连续看到：÷2"
+        assert cad.observe(True) == 300
+        assert cad.observe(True) == 150
+        assert cad.observe(True) == 75
+        assert cad.observe(True) == 60, "÷2 后夹到最快 1 分钟"
+        assert cad.observe(True) == 60, "已经最快就停在 1 分钟"
+        assert cad.observe(False) == 1200, "刚从看到变没看到：又回到 pivot"
+        assert cad.user_spoke() == 1200 and cad.last_seen is True, "用户说话 = 第一次看到，回到 pivot 并记为看到"
+        assert cad.user_spoke() == 600, "再说话：÷2"
         for _ in range(20):
             cad.observe(False)
-        assert cad.gap == 600, "最慢夹到 10 分钟"
+        assert cad.gap == 43200, "×2 最慢夹到 12 小时"
+        assert cad.observe(True) == 1200, "12 小时后看到人：回到 pivot"
         assert AdaptiveCadence(start=0).gap == 60, "起始值也要夹到最快 1 分钟"
+        assert AdaptiveCadence(start=99999).gap == 43200, "起始值也要夹到最慢 12 小时"
+        small = AdaptiveCadence(start=300, min_gap=60, max_gap=600, pivot=1200)
+        assert small.pivot == 600, "pivot 超出范围时夹进 [min, max]"
 
         # 3.12c) 巡视回复第三行「人：有/无/不确定」：抽出来不进字幕，且不从台词衣服描述推标签
         from aiclient import split_seen_marker
@@ -364,8 +375,8 @@ def main() -> None:
 
         defaults = _load_cfg()
         assert defaults["ai_buddy"] in (True, False), "配置应含 ai_buddy 开关"
-        assert {"min_gap_sec", "max_gap_sec", "backoff", "backoff_first",
-                "recover", "recover_first"} <= set(defaults["auto_chat_adaptive"])
+        assert {"min_gap_sec", "max_gap_sec", "pivot_sec"} <= set(defaults["buddy_cadence"])
+        assert "auto_chat_adaptive" not in defaults, "旧的 auto_chat_adaptive 已并入 buddy_cadence"
         real_cfg_path = _cfgmod.CONFIG_PATH
         try:
             _cfgmod.CONFIG_PATH = Path(td) / "cfg.json"
@@ -431,11 +442,11 @@ def main() -> None:
             raise AssertionError("穿越请求应 404")
         except _ureq.HTTPError as e:
             assert e.code == 404, e.code
-        # /api/idle-cam：provider 注入 + CORS（任务栏倒计时读这个）
-        autoshots.set_status_provider(lambda: {"enabled": True, "seconds_left": 42, "busy": False})
+        # /api/idle-cam：provider 注入 + CORS（任务栏活跃度/倒计时读这个）
+        autoshots.set_status_provider(lambda: {"gap_sec": 1200, "activity": "medium", "busy": False})
         resp = _ureq.urlopen(f"http://127.0.0.1:{port2}/api/idle-cam", timeout=10)
         assert resp.headers.get("Access-Control-Allow-Origin") == "*", "接口应放开跨域"
-        assert json.loads(resp.read())["seconds_left"] == 42
+        assert json.loads(resp.read())["gap_sec"] == 1200
         autoshots.set_status_provider(None)
         assert json.loads(_ureq.urlopen(
             f"http://127.0.0.1:{port2}/api/idle-cam", timeout=10).read()) == {"enabled": False}

@@ -42,22 +42,21 @@ DEFAULTS: dict[str, Any] = {
     # AI陪玩总开关：false = 不主动说话（自动巡视 + 闲时看一眼都停），热键照常。
     # 任务栏「AI陪玩」按钮经 8796 {"cmd":"ai_buddy","on":...} 切换，切换后只回写这一个键
     "ai_buddy": True,
-    # 自动巡视：游戏在线时每 N 分钟全屏截图看一眼 + 主动说一句（0=关）。
-    # 直连智谱 GLM（glm_api，能看图），回复上字幕 + 天津风朗读；config.json 设 5 启用。
-    # 这是起始间隔：每轮顺带用 idle_cam 的摄像头拍一张看用户在不在，按 auto_chat_adaptive 自适应
+    # 自动巡视：游戏在线时全屏截图看一眼 + 主动说一句（0=关，>0=开；数值不再表示周期，
+    # 周期由 buddy_cadence 统一自适应）。直连智谱 GLM（glm_api，能看图），回复上字幕 + 天津风朗读。
+    # 每轮顺带用 idle_cam 的摄像头拍一张看用户在不在，喂给 buddy_cadence
     "auto_chat_minutes": 0,
-    # 自动巡视自适应频率（app/cadence.py）：摄像头里看到用户 ÷recover 加快、没看到 ×backoff 放慢，
-    # 「第一次」看到/没看到用 *_first 倍数（影响更大）；用户主动说话按 recover_first 加快。
-    # min_gap_sec = 最高频率（60 = 1 分钟一次）；摄像头没拍到的轮次不调频率
-    "auto_chat_adaptive": {
+    # AI陪玩统一节奏（app/cadence.py）：游戏里巡视和闲时看一眼共用一条间隔。
+    # 摄像头看到用户 ÷2 加快（最快 min_gap_sec）、没看到 ×2 放慢（最慢 max_gap_sec）；
+    # 「第一次」变化（看到↔没看到、开机首次）直接回到 pivot_sec；用户主动说话 = 看到。
+    # 开机起始间隔 = pivot_sec；摄像头没拍到 / 标签不确定的轮次不调频率
+    "buddy_cadence": {
         "min_gap_sec": 60,
-        "max_gap_sec": 600,
-        "backoff": 1.5,
-        "backoff_first": 2.0,
-        "recover": 1.3,
-        "recover_first": 4.0,
+        "max_gap_sec": 43200,
+        "pivot_sec": 1200,
     },
-    # 闲时看一眼：游戏离线时每 N 分钟用转头摄像头拍一张，看看用户在干嘛 + 主动说一句（0=关）。
+    # 闲时看一眼：游戏离线时用转头摄像头拍一张，看看用户在干嘛 + 主动说一句（0=关，>0=开；
+    # 数值不再表示周期，周期同样由 buddy_cadence 统一自适应）。
     # 和自动巡视同一条链路（直连 GLM 视觉 → 字幕+朗读 → 8797 记录页）。
     # url = ts-assistant 简易机器人板的 HTTP 地址；angle=null 表示保持镜头当前方向。
     "idle_cam": {"minutes": 0, "url": "http://192.168.1.50:8080", "angle": None, "speed": 5},

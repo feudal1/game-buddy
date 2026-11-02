@@ -56,6 +56,13 @@ def log(msg: str) -> None:
         pass
 
 
+def fmt_gap(sec: float) -> str:
+    """陪玩间隔秒数 → 日志用「N 分钟」/「N 小时」（1 小时以上换算成小时）。"""
+    if sec < 3600:
+        return f"{round(sec / 60, 2):g} 分钟"
+    return f"{round(sec / 3600, 2):g} 小时"
+
+
 def forward_to_running(text: str) -> bool:
     try:
         with socket.create_connection(("127.0.0.1", GB_PORT), timeout=1) as s:
@@ -255,40 +262,32 @@ class BuddyApp:
             fallback_api_key=(self.cfg.get("fallback_api") or {}).get("api_key", ""),
             on_fallback=lambda message: log("视觉模型切换: " + message),
         )
-        # ---- AI陪玩总开关（任务栏按钮切换）+ 自动巡视自适应频率 ----
+        # ---- AI陪玩总开关（任务栏按钮切换）+ 统一自适应节奏（游戏里巡视 / 闲时看一眼共用一条间隔） ----
         self._ai_buddy = bool(self.cfg.get("ai_buddy", True))
-        self._last_auto_chat = 0.0
         self._cam_skip_until = 0.0  # 游戏内巡视摄像头没拍到后的冷却截止时间
-        auto_min = float(self.cfg.get("auto_chat_minutes") or 0)
-        self._auto_chat_on = auto_min > 0
-        ad = self.cfg.get("auto_chat_adaptive") or {}
-        self.cadence = AdaptiveCadence(
-            start=auto_min * 60,
-            min_gap=float(ad.get("min_gap_sec", 60)),
-            max_gap=float(ad.get("max_gap_sec", 600)),
-            backoff=float(ad.get("backoff", 1.5)),
-            backoff_first=float(ad.get("backoff_first", 2.0)),
-            recover=float(ad.get("recover", 1.3)),
-            recover_first=float(ad.get("recover_first", 4.0)),
-        )
-        if self._auto_chat_on:
-            threading.Thread(target=self._auto_chat_loop, daemon=True,
-                             name="gb-auto").start()
-
-        # ---- 闲时看一眼：游戏离线时每 N 分钟用转头摄像头看看用户在干嘛 ----
+        self._auto_chat_on = float(self.cfg.get("auto_chat_minutes") or 0) > 0  # 数值只当开关
         idle_cfg = self.cfg.get("idle_cam") or {}
-        self._idle_gap = float(idle_cfg.get("minutes") or 0) * 60
-        self._idle_next_at = time.time() + self._idle_gap  # 先等满一个周期
-        self._idle_busy = False  # 从拍照到AI说完这一轮
+        self._idle_on = float(idle_cfg.get("minutes") or 0) > 0  # 数值只当开关
+        cad_cfg = self.cfg.get("buddy_cadence") or {}
+        pivot = float(cad_cfg.get("pivot_sec", 1200))
+        self.cadence = AdaptiveCadence(
+            start=pivot,
+            min_gap=float(cad_cfg.get("min_gap_sec", 60)),
+            max_gap=float(cad_cfg.get("max_gap_sec", 43200)),
+            pivot=pivot,
+        )
+        # 统一计时：_last_look_at = 上次主动看的时刻，_next_look_at = 下次到点（间隔一变就重算）
+        self._last_look_at = time.time()  # 开机先等满一个间隔再看
+        self._next_look_at = self._last_look_at + self.cadence.gap
+        self._idle_busy = False  # 闲时看一眼：从拍照到AI说完这一轮
         try:
             from autoshots import set_status_provider
 
-            set_status_provider(self._idle_cam_status)  # 8797 /api/idle-cam → 任务栏倒计时
+            set_status_provider(self._buddy_status)  # 8797 /api/idle-cam → 任务栏活跃度/倒计时
         except Exception as e:  # noqa: BLE001
-            log(f"闲时状态接口不可用: {e}")
-        if self._idle_gap > 0:
-            threading.Thread(target=self._idle_cam_loop, daemon=True,
-                             name="gb-idlecam").start()
+            log(f"陪玩状态接口不可用: {e}")
+        if self._auto_chat_on or self._idle_on:
+            threading.Thread(target=self._buddy_loop, daemon=True, name="gb-buddy").start()
 
         self.root.after(80, self._poll_queue)
         hk_in = self.cfg["hotkeys"]["input"].get("key", "G")
@@ -476,43 +475,81 @@ class BuddyApp:
 
     # ---------------- 自动巡视线程 ----------------
 
-    def _auto_chat_loop(self) -> None:
-        """游戏在线时全屏截图 + 摄像头拍用户座位 + 战况摘要 → GLM 陪玩并给人身有/无人标签。
+    def _reschedule(self, retry_in: float | None = None) -> None:
+        """重算下次主动看的时刻：默认 = 上次看 + 当前间隔；retry_in 给了 = 从现在起这么多秒后。"""
+        if retry_in is not None:
+            self._next_look_at = time.time() + retry_in
+        else:
+            self._next_look_at = self._last_look_at + self.cadence.gap
+
+    def _observe_presence(self, seen: bool | None, why: str) -> None:
+        """喂一轮「摄像头看没看到人」给统一节奏（None = 不确定/没拍到，不调），并重算下次时间。"""
+        old = self.cadence.gap
+        new = self.cadence.observe(seen)
+        if seen is not None:
+            log(f"陪玩频率: {why} → 间隔 {fmt_gap(old)} → {fmt_gap(new)}")
+        self._reschedule()
+
+    def _buddy_loop(self) -> None:
+        """AI陪玩主动看一眼的统一循环：到点后游戏在线 → 游戏里巡视（全屏截图 + 摄像头拍座位 + 战况），
+        游戏离线 → 闲时看一眼（转头摄像头）。两种模式共用 self.cadence 一条间隔，
+        按摄像头看没看到人 ×2/÷2 自适应（最快 1 分钟、最慢 12 小时、第一次变化回 20 分钟）。
 
         标签只使用视觉模型明确的「人：有/无」行；不要从台词里是否提衣服/椅子推断。
         """
         cad = self.cadence
-        log(f"自动巡视: 起始每 {cad.gap / 60:.1f} 分钟，按摄像头看没看到人在 "
-            f"{cad.min_gap / 60:.0f}~{cad.max_gap / 60:.0f} 分钟间自适应（直连 GLM）")
+        modes = [m for m, on in (("游戏里巡视", self._auto_chat_on), ("闲时看一眼", self._idle_on)) if on]
+        log(f"AI陪玩: {'+'.join(modes)}，起始每 {fmt_gap(cad.gap)}，按摄像头看没看到人在 "
+            f"{fmt_gap(cad.min_gap)}~{fmt_gap(cad.max_gap)} 间 ×2/÷2 自适应（直连 GLM）")
+        fails = 0
         while True:
             time.sleep(5.0)
             now = time.time()
-            if not self._ai_buddy:
-                continue  # AI陪玩关了
-            if now - self._last_auto_chat < cad.gap:
+            if not self._ai_buddy or self._idle_busy:
+                continue  # AI陪玩关了 / 上一眼还没看完
+            if now < self._next_look_at:
                 continue
-            if not self._game_online():
-                continue  # 不在游戏里就不打扰
-            self._last_auto_chat = now
-            img = ""
-            try:
-                from snip import grab_screen_b64
+            if self._game_online():
+                if not self._auto_chat_on:
+                    continue
+                self._last_look_at = now  # 先计时，截图/排任务失败也别狂刷
+                self._reschedule()
+                self._patrol_once()
+            else:
+                if not self._idle_on:
+                    continue
+                self._last_look_at = now
+                self._reschedule()
+                if self._idle_cam_look("auto"):
+                    fails = 0
+                else:
+                    fails += 1
+                    # 第一次没拍到多半是工作助手页面正在推流占着摄像头：2 分钟后再试一次；
+                    # 连着失败（板子掉线）就等下个周期，别刷日志
+                    if fails == 1:
+                        self._reschedule(retry_in=120)
 
-                img = grab_screen_b64()
-            except Exception as e:  # noqa: BLE001
-                log(f"自动巡视截图失败: {e}")
-            cam = self._auto_cam_snap()
-            prompt = self._auto_game_prompt(with_presence_label=bool(cam))
-            summary = state_summary_for(self._snapshot())
-            if summary:
-                prompt += f"\n\n[实时战况] {summary}"
-            self.jobs.put(("autochat", {
-                "text": prompt,
-                "img": img,
-                "extra_imgs": [cam] if cam else [],
-                "adaptive": bool(cam),
-                "record_presence": bool(cam),
-            }))
+    def _patrol_once(self) -> None:
+        """游戏里巡视一轮：全屏截图 + 摄像头拍用户座位 + 战况摘要 → 排进 autochat 任务。"""
+        img = ""
+        try:
+            from snip import grab_screen_b64
+
+            img = grab_screen_b64()
+        except Exception as e:  # noqa: BLE001
+            log(f"自动巡视截图失败: {e}")
+        cam = self._auto_cam_snap()
+        prompt = self._auto_game_prompt(with_presence_label=bool(cam))
+        summary = state_summary_for(self._snapshot())
+        if summary:
+            prompt += f"\n\n[实时战况] {summary}"
+        self.jobs.put(("autochat", {
+            "text": prompt,
+            "img": img,
+            "extra_imgs": [cam] if cam else [],
+            "adaptive": bool(cam),
+            "record_presence": bool(cam),
+        }))
 
     @staticmethod
     def _auto_game_prompt(with_presence_label: bool) -> str:
@@ -552,13 +589,14 @@ class BuddyApp:
             return ""
 
     def _user_spoke(self) -> None:
-        """用户主动说话（打字/框选看图）→ 自动巡视大幅加快，并从现在起重新计时（别紧跟着插一轮）。"""
-        if not self._auto_chat_on:
+        """用户主动说话（打字/框选看图）= 看到人：统一节奏加快，并从现在起重新计时（别紧跟着插一轮）。"""
+        if not (self._auto_chat_on or self._idle_on):
             return
         old = self.cadence.gap
         new = self.cadence.user_spoke()
-        self._last_auto_chat = time.time()
-        log(f"陪玩频率: 用户说话 → 巡视间隔 {old / 60:.1f} → {new / 60:.1f} 分钟")
+        self._last_look_at = time.time()
+        self._reschedule()
+        log(f"陪玩频率: 用户说话 → 间隔 {fmt_gap(old)} → {fmt_gap(new)}")
 
     def _label_person_with_glm(self, image_b64: str) -> bool | None:
         """只让当前视觉端给用户座位打标签。台词/衣服描述不参与标签判断。"""
@@ -602,37 +640,12 @@ class BuddyApp:
         log(f"AI陪玩: {'开' if on else '关'}")
         self.ui.put(("notice", "AI陪玩已开启" if on else "AI陪玩已关闭（热键照常）"))
 
-    def _idle_cam_loop(self) -> None:
-        """游戏离线时每 idle_cam.minutes 分钟：转头摄像头拍一张 → 看看用户在干嘛，主动说一句。"""
-        cfg = self.cfg.get("idle_cam") or {}
-        gap = self._idle_gap
-        angle = cfg.get("angle")
-        log(f"闲时看一眼: 游戏离线时每 {gap / 60:.0f} 分钟用摄像头 {cfg.get('url')} 看看用户"
-            f"（{'先以 %s°/s 转到 %s°' % (cfg.get('speed', 5), angle) if angle is not None else '镜头停哪拍哪'}"
-            "，直连 GLM；手动触发往 8796 发 {\"cmd\":\"idle_look\"}）")
-        fails = 0
-        while True:
-            time.sleep(min(5.0, gap))
-            now = time.time()
-            if now < self._idle_next_at or self._idle_busy:
-                continue
-            if not self._ai_buddy:
-                continue  # AI陪玩关了
-            if self._game_online():
-                continue  # 在游戏里由自动巡视（截屏+摄像头）负责，退出游戏后到点就看
-            if self._idle_cam_look("auto"):
-                fails = 0  # 成功时 _idle_cam_look 已把下次时间推到 now+gap
-            else:
-                fails += 1
-                # 第一次没拍到多半是工作助手页面正在推流占着摄像头：2 分钟后再试一次；
-                # 连着失败（板子掉线）就等下个周期，别刷日志
-                self._idle_next_at = now + (120 if fails == 1 else gap)
-
     def _idle_cam_look(self, reason: str = "auto") -> bool:
         """转头摄像头拍一张 → 排进 autochat 任务（字幕+朗读+记录页）。返回是否拍到。
 
         reason=manual 是 8796 口 {"cmd":"idle_look"} 手动触发：不管游戏在不在线都拍，失败上字幕提示。
-        拍到就把下一次自动看的时间推到 now+gap（手动看过了就别两分钟后又来一次）。
+        拍到就从现在起重新计时（手动看过了就别紧跟着又来一次）；回复里的「人：有/无」喂统一节奏。
+        busy 从拍照持续到 _autochat_call 回复/失败（label==IDLE_CAM_LABEL 时 finally 清）。
         """
         from camera import snap_b64
 
@@ -651,19 +664,17 @@ class BuddyApp:
             if reason == "manual":
                 self.ui.put(("notice", f"（摄像头没拍到: {str(e)[:80]}）"))
             return False
-        self._idle_busy = False
-        if self._idle_gap > 0:
-            self._idle_next_at = time.time() + self._idle_gap
+        self._last_look_at = time.time()
+        self._reschedule()
         if reason == "auto":
             present = self._label_person_with_glm(img)
             if present is False:
                 self._idle_busy = False
                 log("闲时看一眼跳过：备用/主视觉模型判定摄像头里没有用户；原图不进训练标签")
+                self._observe_presence(False, "闲时没看到人")
                 return True  # 已拍到并完成筛查；重计时，不发闲聊
             if present is None:
                 log("闲时看一眼标签不确定/请求失败：保留原图和来源，仍正常执行闲时视觉对话")
-        if self._idle_gap > 0:
-            self._idle_next_at = time.time() + self._idle_gap
         prompt = (
             "你是用户的陪玩搭档，用户现在没在打游戏。这张照片是桌边摄像头拍到的现场。"
             "请像熟人一样自然地说一两句口语；但只判断用户本人，不要把衣服、椅子、背包或被子当作人。"
@@ -672,41 +683,38 @@ class BuddyApp:
         )
         self.jobs.put(("autochat", {
             "text": prompt, "img": img, "label": IDLE_CAM_LABEL,
-            "extra_imgs": [img], "record_presence": True,
+            "extra_imgs": [img], "record_presence": True, "adaptive": True,
         }))
         return True
 
-    def _idle_cam_status(self) -> dict:
-        """给 8797 /api/idle-cam（任务栏倒计时 + AI陪玩开关）：闲时看一眼的下次时间、是否在游戏里、
-        是否正在看；ai_buddy 总开关；auto_* = 游戏内自动巡视的自适应间隔/下次时间/上一轮看没看到人。"""
-        cfg = self.cfg.get("idle_cam") or {}
-        now = time.time()
-        enabled = self._idle_gap > 0
-        auto_on = self._auto_chat_on
-        auto_gap_sec = round(self.cadence.gap) if auto_on else None
-        if not self._ai_buddy or not self._game_online() or auto_gap_sec is None:
-            auto_activity = "off"
-        elif auto_gap_sec <= 120:
-            auto_activity = "high"
-        elif auto_gap_sec <= 300:
-            auto_activity = "medium"
+    def _buddy_status(self) -> dict:
+        """给 8797 /api/idle-cam（任务栏「AI陪玩」开关 + 「活跃度」+ 「AI看摄像头」倒计时）。
+
+        统一节奏：gap_sec = 当前多少秒主动看一次（游戏里巡视 / 闲时看一眼共用），next_at = 下次到点；
+        activity 按 gap 分档给颜色（high ≤5 分钟、medium ≤40 分钟、low 更慢；off = 当前不会主动看：
+        AI陪玩关着，或当前游戏状态对应的模式没开）。
+        """
+        game_online = self._game_online()
+        active = self._ai_buddy and (self._auto_chat_on if game_online else self._idle_on)
+        gap = round(self.cadence.gap)
+        if not active:
+            activity = "off"
+        elif gap <= 300:
+            activity = "high"
+        elif gap <= 2400:
+            activity = "medium"
         else:
-            auto_activity = "low"
+            activity = "low"
         return {
-            "enabled": enabled,
-            "minutes": self._idle_gap / 60,
-            "next_at": self._idle_next_at if enabled else None,
-            "seconds_left": max(0, int(self._idle_next_at - now)) if enabled else None,
-            "game_online": self._game_online(),  # 在游戏里闲时不看，改由自动巡视（auto_*）拍
-            "busy": self._idle_busy,
-            "url": cfg.get("url"),
-            "angle": cfg.get("angle"),
             "ai_buddy": self._ai_buddy,
-            "auto_enabled": auto_on,
-            "auto_gap_sec": auto_gap_sec,
-            "auto_activity": auto_activity,
-            "auto_next_at": self._last_auto_chat + self.cadence.gap if auto_on else None,
-            "auto_last_seen": self.cadence.last_seen if auto_on else None,
+            "game_online": game_online,
+            "busy": self._idle_busy,
+            "patrol_enabled": self._auto_chat_on,
+            "idle_enabled": self._idle_on,
+            "gap_sec": gap,
+            "activity": activity,
+            "next_at": self._next_look_at if active else None,
+            "last_seen": self.cadence.last_seen,
             "person_labels": autoshots.person_label_stats(),
         }
 
@@ -730,10 +738,11 @@ class BuddyApp:
     def _autochat_call(self, text: str, img: str, label: str = "",
                        extra_imgs: list[str] | None = None, adaptive: bool = False,
                        record_presence: bool = True) -> None:
-        """自动巡视：直连智谱 GLM（能看图），回复走现有字幕+语音管线。
+        """自动巡视 / 闲时看一眼：直连智谱 GLM（能看图），回复走现有字幕+语音管线。
 
         extra_imgs 跟在 img 后一起发（游戏内巡视的摄像头照片），记录页只存 img；
-        adaptive=True（游戏内巡视）时抽出回复里的「人：有/无」喂给 self.cadence 调频率。
+        adaptive=True（摄像头拍到了座位：游戏内巡视带座位图 / 闲时看一眼）时抽出回复里的
+        「人：有/无」喂给 self.cadence 调统一节奏。
         """
         try:
             self._autochat_call_inner(text, img, label, extra_imgs, adaptive, record_presence)
@@ -756,11 +765,7 @@ class BuddyApp:
         if adaptive:
             reply, seen = split_seen_marker(reply)
             person_present = seen
-            old = self.cadence.gap
-            new = self.cadence.observe(seen)
-            if seen is not None:
-                log(f"陪玩频率: {'看到人' if seen else '没看到人'} → 巡视间隔 "
-                    f"{old / 60:.1f} → {new / 60:.1f} 分钟")
+            self._observe_presence(seen, "看到人" if seen else "没看到人")
         elif record_presence:
             reply, person_present = split_seen_marker(reply)
         zh, ja = split_reply(reply)
@@ -776,7 +781,8 @@ class BuddyApp:
             snap = self._snapshot() or {}
             record(img, zh, ja, label or str(snap.get("game", "")),
                    state_summary_for(snap),
-                   person_img_b64=(extra_imgs[-1] if adaptive and extra_imgs else ""),
+                   # 闲时看一眼 img 本身就是座位照（extra_imgs 重复一份），别再存一遍
+                   person_img_b64=(extra_imgs[-1] if adaptive and extra_imgs and extra_imgs[-1] != img else ""),
                    person_present=person_present,
                    person_label_source=("glm" if person_present is not None else "glm_maybe") if record_presence else "",
                    person_label_model=self.glm.last_model if record_presence else "")
