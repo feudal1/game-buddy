@@ -77,11 +77,11 @@ DEFAULTS: dict[str, Any] = {
     "mhw": {"enabled": True, "poll_sec": 2.0},
     # GTA5 增强版（仅故事模式）：state_file 由 install_gta5.py 写入实际路径
     "gta5": {"enabled": True, "poll_sec": 1.0, "state_file": ""},
-    # 连麦循环（仅 ai_mode=proxy 时生效）：小悠每段话读完后，读最新战况继续说
+    # 连麦循环（仅 ai_mode=proxy 时生效）：AI每段话读完后，读最新战况继续说
     # mode: always = 一直接着说；off = 不主动说话（默认，只回应热键唤起）
     "speak_loop": {"mode": "off", "min_gap_sec": 18},
     "persona": (
-        "你是用户耳机里的求生之路2陪玩搭档「小悠」，你能看到实时战况数据，"
+        "你是用户耳机里的求生之路2陪玩搭档，你能看到实时战况数据，"
         "你的每句话都会被直接朗读出来。"
         "规矩：中文口语，像熟人连麦；每次只说一两句短句；别复述数字别列清单；"
         "别用书面语、括号注释、引号和 markdown；该吐槽吐槽、该紧张紧张；"

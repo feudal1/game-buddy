@@ -1,4 +1,4 @@
-"""自动巡视记录：截图 + 小悠台词 + 战况 落盘，并提供本地查看页面。
+"""自动巡视记录：截图 + AI台词 + 战况 落盘，并提供本地查看页面。
 
 数据：app/autoshots/<时间戳>.jpg + history.json（最新在前，最多保留 KEEP 条）
 页面：http://127.0.0.1:8797/ （暗色卡片流，30 秒自动刷新）
@@ -86,7 +86,7 @@ PAGE = """<!doctype html>
 <html lang="zh"><head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>小悠 · GTA5 陪玩记录</title>
+<title>GTA5 陪玩记录</title>
 <style>
   body{background:#0d1117;color:#e6edf3;font-family:"Microsoft YaHei",system-ui,sans-serif;
        margin:0;padding:24px 16px 60px}
@@ -103,7 +103,7 @@ PAGE = """<!doctype html>
   img{width:100%;border-radius:8px;display:block;margin-top:10px;cursor:zoom-in}
   .empty{color:#8b949e;text-align:center;padding:60px 0;max-width:880px;margin:0 auto}
 </style></head><body>
-<h1>🎮 小悠 · 陪玩记录<span class="sub" id="cnt"></span></h1>
+<h1>🎮 陪玩记录<span class="sub" id="cnt"></span></h1>
 <div id="list"><div class="empty">加载中…</div></div>
 <script>
 const GAME = {gta5:"GTA5剧情", mhw:"怪猎世界", l4d2:"求生之路"};
@@ -123,7 +123,7 @@ async function load(){
         ${e.state ? `<span class="state">${esc(e.state)}</span>` : ''}
         ${e.img ? `<a href="/img/${esc(e.img)}" target="_blank"><img loading="lazy" src="/img/${esc(e.img)}"></a>` : ''}
       </div>`).join('')
-      : '<div class="empty">还没有记录 —— 小悠巡视到画面后会自动存到这里</div>';
+      : '<div class="empty">还没有记录 —— AI巡视到画面后会自动存到这里</div>';
   }catch(e){
     document.getElementById('list').innerHTML = '<div class="empty">加载失败：'+esc(String(e))+'</div>';
   }

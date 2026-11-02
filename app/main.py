@@ -4,7 +4,7 @@
   右键收起本条；新内容自动弹出，N 秒后自动隐藏
 - Ctrl+Alt+G：文字主动对话（全局热键呼出输入窗，Enter 发送，Esc 收起）
 - Ctrl+Alt+S：框选截图 + 配文，发给视觉模型（通义 qwen-vl，经 chat-proxy）
-- TTS：小悠每段话朗读出来（GSV-lite → GPT-SoVITS api_role → SAPI 自动兜底）
+- TTS：AI每段话朗读出来（GSV-lite → GPT-SoVITS api_role → SAPI 自动兜底）
 - 连麦循环：每段话读完 → 读最新战况 → 继续说，直到游戏下线（speak_loop 配置）
 - AI：工作助手 chat-proxy /api/chat（plainCompletion），上下文每小时重置
 - 单实例：127.0.0.1:8796；其他程序往这个口发 UTF-8 文本即可推字幕
@@ -142,7 +142,7 @@ class BuddyApp:
 
         # ---- 输入窗（文字对话 / 截图配文共用）----
         self.win = tk.Toplevel(self.root)
-        self.win.title("小悠 · 陪玩")
+        self.win.title("陪玩字幕")
         self.win.overrideredirect(True)
         self.win.attributes("-topmost", True)
         self.hint_label = tk.Label(self.win, text="", fg="#777",
@@ -249,7 +249,7 @@ class BuddyApp:
         idle_cfg = self.cfg.get("idle_cam") or {}
         self._idle_gap = float(idle_cfg.get("minutes") or 0) * 60
         self._idle_next_at = time.time() + self._idle_gap  # 先等满一个周期
-        self._idle_busy = False  # 从拍照到小悠说完这一轮
+        self._idle_busy = False  # 从拍照到AI说完这一轮
         try:
             from autoshots import set_status_provider
 
@@ -463,7 +463,7 @@ class BuddyApp:
             except Exception as e:  # noqa: BLE001
                 log(f"自动巡视截图失败: {e}")
             prompt = (
-                "你是用户的游戏陪玩搭档「小悠」，正看到用户的游戏画面。"
+                "你是用户的游戏陪玩搭档，正看到用户的游戏画面。"
                 "结合截图和实时战况，自然地说一两句口语：吐槽画面里正在发生的事、"
                 "提醒危险或给一句建议；别复述数字、别列清单、别用书面语和 markdown。"
                 "输出固定两行：第一行中文字幕；第二行以「日：」开头，"
@@ -524,7 +524,7 @@ class BuddyApp:
         if self._idle_gap > 0:
             self._idle_next_at = time.time() + self._idle_gap
         prompt = (
-            "你是用户的陪玩搭档「小悠」，用户现在没在打游戏。这张照片是你装在桌边"
+            "你是用户的陪玩搭档，用户现在没在打游戏。这张照片是你装在桌边"
             "转头摄像头上拍到的用户现场（可能在办公、吃饭、看手机、发呆，也可能不在座位）。"
             "看看用户在干嘛，像熟人一样自然地说一两句口语：打个招呼、吐槽或关心一下；"
             "看不到人就说说你看到的东西；别用书面语、括号注释和 markdown。"
@@ -552,7 +552,7 @@ class BuddyApp:
 
     def _look_call(self, question: str, img: str) -> None:
         """看图：用户框选的画面 + 可选问题 → 直连 GLM 视觉 → 字幕+语音+记录。"""
-        prompt = "你是用户的游戏陪玩搭档「小悠」，正看到用户框选的游戏画面。"
+        prompt = "你是用户的游戏陪玩搭档，正看到用户框选的游戏画面。"
         if question.strip():
             prompt += f"用户的问题：{question.strip()}"
         else:
@@ -586,7 +586,7 @@ class BuddyApp:
         zh, ja = split_reply(reply)
         self._sub_seq += 1
         sub_id = self._sub_seq
-        self.ui.put(("text", {"text": f"小悠：{zh}", "sub_id": sub_id,
+        self.ui.put(("text", {"text": zh, "sub_id": sub_id,
                               "wait_voice": bool(ja)}))
         self.speak_q.put((sub_id, ja))
         # 落盘到陪玩记录页
@@ -744,7 +744,7 @@ class BuddyApp:
         self._sub_seq += 1
         sub_id = self._sub_seq
         # 字幕=中文，语音=日语（天津风）；字幕等语音读完才关
-        self.ui.put(("text", {"text": f"小悠：{zh}", "sub_id": sub_id,
+        self.ui.put(("text", {"text": zh, "sub_id": sub_id,
                               "wait_voice": bool(ja)}))
         self.speak_q.put((sub_id, ja))
 

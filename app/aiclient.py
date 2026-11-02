@@ -3,7 +3,7 @@
 上下文策略：
   - history 只保留最近 N 条，且每 context_reset_minutes 分钟整体清空（用户要求的
     「一个小时重置一次上下文」）；战况数字每次调用都由状态文件现拼进 system，
-    所以重置后小悠依然「记得」今晚杀了多少怪。
+    所以重置后AI依然「记得」今晚杀了多少怪。
 """
 from __future__ import annotations
 
