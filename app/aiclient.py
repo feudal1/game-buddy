@@ -38,6 +38,31 @@ def split_reply(reply: str) -> tuple[str, str]:
     return (zh or reply.strip(), ja)
 
 
+def split_seen_marker(reply: str) -> tuple[str, bool | None]:
+    """抽出巡视回复里的「人：有/无」标记行（摄像头里有没有看到用户）。
+
+    返回 (去掉标记行的回复, 看到人)；没有标记或说不清返回 (原文, None)。
+    标记行不进字幕/朗读，所以要在 split_reply 之前抽掉。
+    """
+    kept: list[str] = []
+    seen: bool | None = None
+    found = False
+    for ln in (reply or "").splitlines():
+        s = ln.strip()
+        if s.startswith(("人：", "人:")):
+            found = True
+            body = s[2:].strip()
+            if seen is None and body.startswith("有"):
+                seen = True
+            elif seen is None and body.startswith(("无", "没")):
+                seen = False
+            continue
+        kept.append(ln)
+    if not found:
+        return reply, None
+    return "\n".join(kept).strip(), seen
+
+
 def state_summary_for(state: dict | None) -> str:
     """按 game 字段选对应的战况摘要（gta5/mhw/l4d2）；空状态返回空串。"""
     if not state:

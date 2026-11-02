@@ -19,7 +19,10 @@ Ctrl+Alt+G/B ──▶ app/main.py ──┬─[ai_mode=zcode]─▶ node zcode.
                                └─[ai_mode=proxy]─▶ chat-proxy GLM-5.3-Flash → 两行输出
                                                    （中文字幕+日：）→ 天津风 GSV 朗读
                                                       （py -3.12 子进程）→ 读完→继续
+游戏在线时 ─(自动巡视，1~10 分钟自适应)─▶ 全屏截图 + 摄像头拍座位 ─▶ GLM 视觉 → 字幕+朗读，
+                                        第三行「人：有/无」→ 看到你加快、没看到放慢
 游戏离线时 ─(idle_cam 每 30 分钟)─▶ 转头摄像头 192.168.1.50:8080/snap ─▶ GLM 视觉 → 字幕+朗读+记录页
+任务栏「AI陪玩 开/关」─▶ chat-proxy ─▶ 8796 {"cmd":"ai_buddy"}：关掉后上面两条都停，热键照常
 ```
 
 ## 安装（一次性）
@@ -61,11 +64,14 @@ GTA5：进故事模式后游戏根目录出现 `game_buddy_state_gta5.json` 且�
 - `tts.provider`：`auto`(默认) / `gsv`(8790 lite) / `gsvrole`(9880 api_role) / `sapi` / `off`
 - `speak_loop.mode`：`always`=读完接着聊（默认）；`off`=只在战况事件时说话
 - `min_auto_interval_sec`：事件吐槽最小间隔；`context_reset_minutes`：上下文重置周期
-- `auto_chat_minutes`：自动巡视——游戏在线时每 N 分钟全屏截图看一眼 + 主动说一句（0=关；直连智谱 GLM 视觉，回复上字幕+天津风朗读）。每轮截图和台词自动存档：**陪玩记录页 http://127.0.0.1:8797/**（暗色卡片流，30s 自动刷新，最多留 200 条）
+- `ai_buddy`：AI陪玩总开关（默认 `true`）。`false` = AI 不主动说话（自动巡视 + 闲时看一眼都停），热键照常。
+  工作助手任务栏「AI陪玩」按钮切换，切换后只回写 config.json 的这一个键（重启保持）
+- `auto_chat_minutes`：自动巡视——游戏在线时全屏截图看一眼 + 主动说一句（0=关；直连智谱 GLM 视觉，回复上字幕+天津风朗读）。这是**起始间隔**：每轮顺带用 `idle_cam.url` 的摄像头拍一张用户座位（镜头不转），AI 回复第三行「人：有/无」，按 `auto_chat_adaptive` 自适应——看到你 ÷1.3 加快、没看到 ×1.5 放慢，**第一次**看到/没看到影响更大（÷4 / ×2），你主动说话（Ctrl+Alt+G 打字或框选看图）也 ÷4 加快并重新计时；夹在 1~10 分钟（最快 1 分钟一次）。摄像头没拍到（板子掉线/页面推流占用）就只截屏、频率不变，5 分钟内不再试。每轮截图和台词自动存档：**陪玩记录页 http://127.0.0.1:8797/**（暗色卡片流，30s 自动刷新，最多留 200 条）
+- `auto_chat_adaptive`：自适应参数（`app/cadence.py`）`min_gap_sec`=60（最高频率）/ `max_gap_sec`=600 / `backoff`=1.5 / `backoff_first`=2.0 / `recover`=1.3 / `recover_first`=4.0
 - `idle_cam`：闲时看一眼——**游戏离线时**每 `minutes` 分钟用 ts-assistant 的转头摄像头（简易机器人板，`url` 默认 `http://192.168.1.50:8080`，接口清单看 `<url>/info`）拍一张，看看用户在干嘛 + 主动说一句；`angle` 设 0~180 则拍前先以 `speed` °/s（默认 5，慢转）转到该角度（null=镜头停哪拍哪）。同自动巡视一条链路，记录页标签「闲时·摄像头」。启动后先等满一个周期再拍；板子被工作助手页面推流占住（503 busy）2 分钟后重试一次。`minutes` 0=关。**手动触发**：往 8796 发 `{"cmd":"idle_look"}`（不管游戏在不在线都拍）
 
-外部程序推字幕：往 `127.0.0.1:8796` 发 UTF-8，纯文本或 `{"cmd":"show","text":"..."}`；`{"cmd":"idle_look"}` = 立刻用摄像头看一眼（看完重新计时）。
-闲时看一眼状态：`GET http://127.0.0.1:8797/api/idle-cam` → `{enabled, minutes, next_at, seconds_left, game_online, busy}`（放开跨域），工作助手任务栏条右侧「AI看摄像头」倒计时读它。
+外部程序推字幕：往 `127.0.0.1:8796` 发 UTF-8，纯文本或 `{"cmd":"show","text":"..."}`；`{"cmd":"idle_look"}` = 立刻用摄像头看一眼（看完重新计时）；`{"cmd":"ai_buddy","on":true|false}` = AI陪玩开/关（不带 on = 反转）。
+闲时看一眼状态：`GET http://127.0.0.1:8797/api/idle-cam` → `{enabled, minutes, next_at, seconds_left, game_online, busy, ai_buddy, auto_enabled, auto_gap_sec, auto_next_at, auto_last_seen}`（放开跨域），工作助手任务栏条右侧「AI陪玩」开关和「AI看摄像头」倒计时读它（游戏中显示自动巡视的下次时间和当前间隔）。
 
 ## 开发自测
 

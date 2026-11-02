@@ -291,6 +291,60 @@ def main() -> None:
         except AIOnlineError:
             pass
 
+        # 3.12b) AI陪玩自适应频率：看到人加快/没看到放慢，「第一次」影响更大，用户说话加快，夹 [1, 10] 分钟
+        from cadence import AdaptiveCadence
+
+        cad = AdaptiveCadence(start=60)
+        assert cad.gap == 60 and cad.last_seen is None
+        assert cad.observe(False) == 120, "第一次没看到：×2"
+        assert cad.observe(False) == 180, "连续没看到：×1.5"
+        assert cad.observe(False) == 270
+        assert cad.observe(None) == 270 and cad.last_seen is False, "没拍到照片：频率不变"
+        assert cad.observe(True) == 270 / 4, "第一次看到：÷4"
+        assert cad.observe(True) == 60, "连续看到 ÷1.3 后夹到最快 1 分钟"
+        assert cad.observe(False) == 120, "刚从看到变没看到：又是第一次 ×2"
+        assert cad.user_spoke() == 60 and cad.last_seen is False, "用户说话 ÷4，不改看没看到"
+        for _ in range(20):
+            cad.observe(False)
+        assert cad.gap == 600, "最慢夹到 10 分钟"
+        assert AdaptiveCadence(start=0).gap == 60, "起始值也要夹到最快 1 分钟"
+
+        # 3.12c) 巡视回复第三行「人：有/无」：抽出来不进字幕，日语行照常拆
+        from aiclient import split_seen_marker
+
+        body, seen = split_seen_marker("你又跑去拿外卖了？\n日：またサボり？\n人：无")
+        assert seen is False and "人：" not in body, (body, seen)
+        assert split_reply(body) == ("你又跑去拿外卖了？", "またサボり？"), split_reply(body)
+        assert split_seen_marker("飙车呢！\n日：飛ばすね！\n人:有")[1] is True
+        assert split_seen_marker("a\n日：b\n人：没有")[1] is False
+        assert split_seen_marker("只有两行\n日：にぎょう") == ("只有两行\n日：にぎょう", None), "无标记原样返回"
+        assert split_seen_marker("a\n人：看不清") == ("a", None), "说不清：标记行照样抽掉，频率不调"
+
+        # 3.12d) AI陪玩开关：默认开；save_key 只回写一个键，坏 JSON 不覆盖
+        import config as _cfgmod
+
+        defaults = _load_cfg()
+        assert defaults["ai_buddy"] in (True, False), "配置应含 ai_buddy 开关"
+        assert {"min_gap_sec", "max_gap_sec", "backoff", "backoff_first",
+                "recover", "recover_first"} <= set(defaults["auto_chat_adaptive"])
+        real_cfg_path = _cfgmod.CONFIG_PATH
+        try:
+            _cfgmod.CONFIG_PATH = Path(td) / "cfg.json"
+            _cfgmod.CONFIG_PATH.write_text('{"auto_chat_minutes": 1}', encoding="utf-8")
+            _cfgmod.save_key("ai_buddy", False)
+            assert json.loads(_cfgmod.CONFIG_PATH.read_text(encoding="utf-8")) == \
+                {"auto_chat_minutes": 1, "ai_buddy": False}, "只加 ai_buddy，不写默认值"
+            assert _cfgmod.load()["ai_buddy"] is False
+            _cfgmod.CONFIG_PATH.write_text("{坏的", encoding="utf-8")
+            try:
+                _cfgmod.save_key("ai_buddy", True)
+                raise AssertionError("坏 JSON 应抛 ValueError")
+            except ValueError:
+                pass
+            assert _cfgmod.CONFIG_PATH.read_text(encoding="utf-8") == "{坏的", "坏 JSON 不能被覆盖"
+        finally:
+            _cfgmod.CONFIG_PATH = real_cfg_path
+
         # 3.13) 陪玩记录：落盘 + 页面接口（DIR 指到临时目录，不碰真实数据）
         import io as _io
         import urllib.request as _ureq

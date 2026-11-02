@@ -39,9 +39,24 @@ DEFAULTS: dict[str, Any] = {
     },
     # 事件触发的自动吐槽最小间隔（秒）；主动说话（热键）不受限
     "min_auto_interval_sec": 90,
+    # AI陪玩总开关：false = 不主动说话（自动巡视 + 闲时看一眼都停），热键照常。
+    # 任务栏「AI陪玩」按钮经 8796 {"cmd":"ai_buddy","on":...} 切换，切换后只回写这一个键
+    "ai_buddy": True,
     # 自动巡视：游戏在线时每 N 分钟全屏截图看一眼 + 主动说一句（0=关）。
-    # 直连智谱 GLM（glm_api，能看图），回复上字幕 + 天津风朗读；config.json 设 5 启用
+    # 直连智谱 GLM（glm_api，能看图），回复上字幕 + 天津风朗读；config.json 设 5 启用。
+    # 这是起始间隔：每轮顺带用 idle_cam 的摄像头拍一张看用户在不在，按 auto_chat_adaptive 自适应
     "auto_chat_minutes": 0,
+    # 自动巡视自适应频率（app/cadence.py）：摄像头里看到用户 ÷recover 加快、没看到 ×backoff 放慢，
+    # 「第一次」看到/没看到用 *_first 倍数（影响更大）；用户主动说话按 recover_first 加快。
+    # min_gap_sec = 最高频率（60 = 1 分钟一次）；摄像头没拍到的轮次不调频率
+    "auto_chat_adaptive": {
+        "min_gap_sec": 60,
+        "max_gap_sec": 600,
+        "backoff": 1.5,
+        "backoff_first": 2.0,
+        "recover": 1.3,
+        "recover_first": 4.0,
+    },
     # 闲时看一眼：游戏离线时每 N 分钟用转头摄像头拍一张，看看用户在干嘛 + 主动说一句（0=关）。
     # 和自动巡视同一条链路（直连 GLM 视觉 → 字幕+朗读 → 8797 记录页）。
     # url = ts-assistant 简易机器人板的 HTTP 地址（/info 列接口）；angle = 拍前先转到的角度（None=不动）；
@@ -112,4 +127,20 @@ def load() -> dict[str, Any]:
 def save(cfg: dict[str, Any]) -> None:
     CONFIG_PATH.write_text(
         json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+
+
+def save_key(key: str, value: Any) -> None:
+    """只改 config.json 里的一个顶层键（其余保持用户原样，不把默认值整份写进去）。
+
+    config.json 解析不了就抛 ValueError、不写——别把用户手写坏的配置整个覆盖掉。
+    """
+    user: dict[str, Any] = {}
+    if CONFIG_PATH.exists():
+        user = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+        if not isinstance(user, dict):
+            raise ValueError("config.json 顶层不是对象")
+    user[key] = value
+    CONFIG_PATH.write_text(
+        json.dumps(user, ensure_ascii=False, indent=2), encoding="utf-8"
     )
