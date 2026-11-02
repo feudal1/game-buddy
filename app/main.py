@@ -32,8 +32,11 @@ from cadence import AdaptiveCadence
 from tts import Speaker
 from watcher import Watcher
 
+import autoshots
+
 GB_PORT = 8796
 IDLE_CAM_LABEL = "闲时·摄像头"  # 记录页标签 / autochat 任务标记
+PERSON_LABEL_PROBE = "人员标签校验"  # 只让视觉模型判有/无人，不显示、不朗读、不计训练样本
 CAM_RETRY_SEC = 300   # 游戏内巡视摄像头没拍到后，这么久内只截屏不再拍（板子掉线别每轮卡十几秒）
 BG = "black"          # 透明色键
 FILL = "#FFD54A"      # 歌词金黄
@@ -239,6 +242,10 @@ class BuddyApp:
             model=glm_cfg.get("model", "glm-5.3-flash"),
             key_file=glm_cfg.get(
                 "key_file", "E:/code/ts-assistant/.local/zcode-config.json"),
+            fallback_base_url=(self.cfg.get("fallback_api") or {}).get("base_url", ""),
+            fallback_model=(self.cfg.get("fallback_api") or {}).get("model", ""),
+            fallback_api_key=(self.cfg.get("fallback_api") or {}).get("api_key", ""),
+            on_fallback=lambda message: log("视觉模型切换: " + message),
         )
         # ---- AI陪玩总开关（任务栏按钮切换）+ 自动巡视自适应频率 ----
         self._ai_buddy = bool(self.cfg.get("ai_buddy", True))
@@ -462,11 +469,9 @@ class BuddyApp:
     # ---------------- 自动巡视线程 ----------------
 
     def _auto_chat_loop(self) -> None:
-        """游戏在线时自动巡视：全屏截图 + 摄像头拍用户座位 + 战况摘要 → 主动说一句。
+        """游戏在线时全屏截图 + 摄像头拍用户座位 + 战况摘要 → GLM 陪玩并给人身有/无人标签。
 
-        间隔由 self.cadence 自适应：AI 回复第三行「人：有/无」（摄像头里看没看到用户）
-        在 _autochat_call_inner 里喂给 cadence——看到加快（最快 1 分钟一次）、没看到按倍数放慢；
-        摄像头没拍到的轮次不带第三行，频率不变。AI陪玩开关关掉时整轮跳过。
+        标签只使用视觉模型明确的「人：有/无」行；不要从台词里是否提衣服/椅子推断。
         """
         cad = self.cadence
         log(f"自动巡视: 起始每 {cad.gap / 60:.1f} 分钟，按摄像头看没看到人在 "
@@ -489,30 +494,36 @@ class BuddyApp:
             except Exception as e:  # noqa: BLE001
                 log(f"自动巡视截图失败: {e}")
             cam = self._auto_cam_snap()
-            prompt = (
-                "你是用户的游戏陪玩搭档，正看到用户的游戏画面。"
-                "结合截图和实时战况，自然地说一两句口语：吐槽画面里正在发生的事、"
-                "提醒危险或给一句建议；别复述数字、别列清单、别用书面语和 markdown。"
-            )
-            if cam:
-                prompt += (
-                    "最后一张图是你装在桌边的摄像头此刻拍到的用户座位，"
-                    "摄像头里没看到用户（可能走开了）就只说一句短的。"
-                    "输出固定三行：第一行中文字幕；第二行以「日：」开头，"
-                    "是第一行内容的自然日语口语（供天津风语音朗读，短句）；"
-                    "第三行固定写「人：有」或「人：无」二选一——摄像头照片里看不看得到用户本人。"
-                )
-            else:
-                prompt += (
-                    "输出固定两行：第一行中文字幕；第二行以「日：」开头，"
-                    "是第一行内容的自然日语口语（供天津风语音朗读，短句）。"
-                )
+            prompt = self._auto_game_prompt(with_presence_label=bool(cam))
             summary = state_summary_for(self._snapshot())
             if summary:
                 prompt += f"\n\n[实时战况] {summary}"
-            self.jobs.put(("autochat", {"text": prompt, "img": img,
-                                        "extra_imgs": [cam] if cam else [],
-                                        "adaptive": True}))
+            self.jobs.put(("autochat", {
+                "text": prompt,
+                "img": img,
+                "extra_imgs": [cam] if cam else [],
+                "adaptive": bool(cam),
+                "record_presence": bool(cam),
+            }))
+
+    @staticmethod
+    def _auto_game_prompt(with_presence_label: bool) -> str:
+        prompt = (
+            "你是用户的游戏陪玩搭档，正看到用户的游戏画面。"
+            "结合截图和实时战况，自然地说一两句口语：吐槽画面里正在发生的事、"
+            "提醒危险或给一句建议；别复述数字、别列清单、别用书面语和 markdown。"
+        )
+        if with_presence_label:
+            prompt += (
+                "最后一张图是桌边摄像头拍到的用户座位。标签只判断用户本人，"
+                "椅背上的衣服、枕头、被子、背包或其他人形物品都不算人。"
+                "看得到明确的人体证据才写有人；没有明确人体证据写无人；图像不清则写不确定。"
+                "输出固定三行：第一行中文字幕；第二行以「日：」开头的自然日语短句；"
+                "第三行只写「人：有」「人：无」或「人：不确定」，只能依据最后一张摄像头图。"
+            )
+        else:
+            prompt += "输出固定两行：第一行中文字幕；第二行以「日：」开头的自然日语短句。"
+        return prompt
 
     def _auto_cam_snap(self) -> str:
         """游戏内巡视顺带拍一张用户座位（镜头不转，停哪拍哪）。
@@ -540,6 +551,34 @@ class BuddyApp:
         new = self.cadence.user_spoke()
         self._last_auto_chat = time.time()
         log(f"陪玩频率: 用户说话 → 巡视间隔 {old / 60:.1f} → {new / 60:.1f} 分钟")
+
+    def _label_person_with_glm(self, image_b64: str) -> bool | None:
+        """只让当前视觉端给用户座位打标签。台词/衣服描述不参与标签判断。"""
+        prompt = (
+            "你是图像标注器，只检查用户座位照片。只判断用户本人是否在画面里；"
+            "椅背上的衣服、枕头、被子、背包、椅子、人体轮廓相似物都绝不算人。"
+            "必须看到明确的脸/身体/四肢等真人证据才标有；确认空座位才标无；遮挡、模糊或证据不足标不确定。"
+            "不要描述图像，不要从上下文推断。只输出一行：人：有 / 人：无 / 人：不确定。"
+        )
+        try:
+            reply = self.glm.chat(prompt, [image_b64])
+        except AIOnlineError as e:
+            log(f"人员标签调用失败: {e}")
+            return None
+        _, present = split_seen_marker(reply)
+        model = self.glm.last_model
+        try:
+            autoshots.record(
+                "", "", "", "人员标签", "",
+                person_img_b64=image_b64,
+                person_present=present,
+                person_label_source="glm" if present is not None else "glm_maybe",
+                person_label_model=model,
+            )
+        except Exception as e:  # noqa: BLE001
+            log(f"人员标签落盘失败: {e}")
+        log(f"人员标签: {present if present is not None else '不确定'} ({model})")
+        return present
 
     def _set_ai_buddy(self, on: bool) -> None:
         """AI陪玩开关（8796 {"cmd":"ai_buddy"} ← 任务栏按钮）：关 = 自动巡视 + 闲时看一眼都停，热键照常。
@@ -604,17 +643,29 @@ class BuddyApp:
             if reason == "manual":
                 self.ui.put(("notice", f"（摄像头没拍到: {str(e)[:80]}）"))
             return False
+        self._idle_busy = False
+        if self._idle_gap > 0:
+            self._idle_next_at = time.time() + self._idle_gap
+        if reason == "auto":
+            present = self._label_person_with_glm(img)
+            if present is False:
+                self._idle_busy = False
+                log("闲时看一眼跳过：备用/主视觉模型判定摄像头里没有用户；原图不进训练标签")
+                return True  # 已拍到并完成筛查；重计时，不发闲聊
+            if present is None:
+                log("闲时看一眼标签不确定/请求失败：保留原图和来源，仍正常执行闲时视觉对话")
         if self._idle_gap > 0:
             self._idle_next_at = time.time() + self._idle_gap
         prompt = (
-            "你是用户的陪玩搭档，用户现在没在打游戏。这张照片是你装在桌边"
-            "转头摄像头上拍到的用户现场（可能在办公、吃饭、看手机、发呆，也可能不在座位）。"
-            "看看用户在干嘛，像熟人一样自然地说一两句口语：打个招呼、吐槽或关心一下；"
-            "看不到人就说说你看到的东西；别用书面语、括号注释和 markdown。"
-            "输出固定两行：第一行中文字幕；第二行以「日：」开头，"
-            "是第一行内容的自然日语口语（供天津风语音朗读，短句）。"
+            "你是用户的陪玩搭档，用户现在没在打游戏。这张照片是桌边摄像头拍到的现场。"
+            "请像熟人一样自然地说一两句口语；但只判断用户本人，不要把衣服、椅子、背包或被子当作人。"
+            "最后另起一行写标签：能看见用户本人写“人：有”，确认不在写“人：无”，看不清写“人：不确定”。"
+            "标签必须依据照片，绝不从你写的台词反推。输出固定三行：中文、日语（以日：开头）、人身标签。"
         )
-        self.jobs.put(("autochat", {"text": prompt, "img": img, "label": IDLE_CAM_LABEL}))
+        self.jobs.put(("autochat", {
+            "text": prompt, "img": img, "label": IDLE_CAM_LABEL,
+            "extra_imgs": [img], "record_presence": True,
+        }))
         return True
 
     def _idle_cam_status(self) -> dict:
@@ -648,6 +699,7 @@ class BuddyApp:
             "auto_activity": auto_activity,
             "auto_next_at": self._last_auto_chat + self.cadence.gap if auto_on else None,
             "auto_last_seen": self.cadence.last_seen if auto_on else None,
+            "person_labels": autoshots.person_label_stats(),
         }
 
     def _look_call(self, question: str, img: str) -> None:
@@ -668,20 +720,22 @@ class BuddyApp:
         self._autochat_call(prompt, img)
 
     def _autochat_call(self, text: str, img: str, label: str = "",
-                       extra_imgs: list[str] | None = None, adaptive: bool = False) -> None:
+                       extra_imgs: list[str] | None = None, adaptive: bool = False,
+                       record_presence: bool = True) -> None:
         """自动巡视：直连智谱 GLM（能看图），回复走现有字幕+语音管线。
 
         extra_imgs 跟在 img 后一起发（游戏内巡视的摄像头照片），记录页只存 img；
         adaptive=True（游戏内巡视）时抽出回复里的「人：有/无」喂给 self.cadence 调频率。
         """
         try:
-            self._autochat_call_inner(text, img, label, extra_imgs, adaptive)
+            self._autochat_call_inner(text, img, label, extra_imgs, adaptive, record_presence)
         finally:
             if label == IDLE_CAM_LABEL:
                 self._idle_busy = False  # 回复到了（或失败了）这一轮才算完
 
     def _autochat_call_inner(self, text: str, img: str, label: str,
-                             extra_imgs: list[str] | None, adaptive: bool) -> None:
+                             extra_imgs: list[str] | None, adaptive: bool,
+                             record_presence: bool) -> None:
         images = ([img] if img else []) + list(extra_imgs or [])
         try:
             reply = self.glm.chat(text, images or None)
@@ -690,13 +744,17 @@ class BuddyApp:
             self.ui.put(("notice", f"（自动巡视失败: {str(e)[:100]}）"))
             return
         log(f"自动巡视回复全文:\n{reply}")
+        person_present = None
         if adaptive:
             reply, seen = split_seen_marker(reply)
+            person_present = seen
             old = self.cadence.gap
             new = self.cadence.observe(seen)
             if seen is not None:
                 log(f"陪玩频率: {'看到人' if seen else '没看到人'} → 巡视间隔 "
                     f"{old / 60:.1f} → {new / 60:.1f} 分钟")
+        elif record_presence:
+            reply, person_present = split_seen_marker(reply)
         zh, ja = split_reply(reply)
         self._sub_seq += 1
         sub_id = self._sub_seq
@@ -709,7 +767,11 @@ class BuddyApp:
 
             snap = self._snapshot() or {}
             record(img, zh, ja, label or str(snap.get("game", "")),
-                   state_summary_for(snap))
+                   state_summary_for(snap),
+                   person_img_b64=(extra_imgs[-1] if adaptive and extra_imgs else ""),
+                   person_present=person_present,
+                   person_label_source=("glm" if person_present is not None else "glm_maybe") if record_presence else "",
+                   person_label_model=self.glm.last_model if record_presence else "")
         except Exception as e:  # noqa: BLE001
             log(f"巡视记录落盘失败: {e}")
 
@@ -757,7 +819,8 @@ class BuddyApp:
                 # 自动巡视直连 GLM（zcode 模型无视觉，chat-proxy 又多一跳）
                 for p in autochats:
                     self._autochat_call(p["text"], p.get("img", ""), p.get("label", ""),
-                                        p.get("extra_imgs"), p.get("adaptive", False))
+                                        p.get("extra_imgs"), p.get("adaptive", False),
+                                        p.get("record_presence", True))
                 continue
 
             # 优先级：截图问话 > 文字主动 > 自动巡视 > 战况事件 > 连麦续说
@@ -768,7 +831,8 @@ class BuddyApp:
                 self._call(f"（用户说）{text}", manual=True, requeue_on_fail=False)
             for p in autochats:
                 self._autochat_call(p["text"], p.get("img", ""), p.get("label", ""),
-                                    p.get("extra_imgs"), p.get("adaptive", False))
+                                    p.get("extra_imgs"), p.get("adaptive", False),
+                                    p.get("record_presence", True))
 
             now = time.time()
             if self.pending_events and now - self.last_auto >= auto_gap:

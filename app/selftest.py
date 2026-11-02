@@ -12,7 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from aiclient import AIOnlineError, BuddyBrain, split_reply
+from aiclient import AIOnlineError, BuddyBrain, DirectGLM, split_reply
 from watcher import Watcher, state_summary
 
 
@@ -65,6 +65,43 @@ def write_state(path: Path, seq_events: list[dict], extra: dict | None = None) -
 
 
 def main() -> None:
+    # DirectGLM：只有明确额度耗尽才 fallback，不能把鉴权/模型名错误吞成备用切换。
+    class Resp:
+        def __init__(self, payload): self.payload = payload
+        def __enter__(self): return self
+        def __exit__(self, *_a): return False
+        def read(self): return json.dumps(self.payload).encode()
+
+    import urllib.error
+    from unittest.mock import patch
+
+    key_file = Path(__file__).with_name("selftest-key.json")
+    key_file.write_text('{"apiKey":"primary-test"}', encoding="utf-8")
+    fallback = DirectGLM("https://primary.invalid/v1", "glm", str(key_file),
+                         "https://fallback.invalid/v1", "gpt-6.1-luna", "fallback-test")
+    calls = []
+    def quota_then_ok(req, timeout):
+        calls.append((req.full_url, req.get_header("Authorization")))
+        if "primary.invalid" in req.full_url:
+            raise urllib.error.HTTPError(req.full_url, 429, "quota", {},
+                                         __import__("io").BytesIO(b'{"error":{"message":"5 hour usage limit reached"}}'))
+        return Resp({"choices": [{"message": {"content": "ok"}}], "model": "gpt-6.1-luna"})
+    with patch("urllib.request.urlopen", side_effect=quota_then_ok):
+        assert fallback.chat("test", ["jpeg"]) == "ok"
+    assert fallback.last_model == "gpt-6.1-luna" and len(calls) == 2, calls
+    assert calls[1][1] == "Bearer fallback-test"
+    assert fallback._primary_quota_exhausted is True
+    def unauthorized(req, timeout):
+        raise urllib.error.HTTPError(req.full_url, 401, "invalid key", {},
+                                     __import__("io").BytesIO(b'{"error":"invalid api key"}'))
+    with patch("urllib.request.urlopen", side_effect=unauthorized):
+        try:
+            fallback.chat("test")
+            raise AssertionError("invalid key must not fallback")
+        except AIOnlineError:
+            pass
+    key_file.unlink(missing_ok=True)
+
     # 1) mock chat-proxy
     srv = ThreadingHTTPServer(("127.0.0.1", 0), MockProxy)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -273,16 +310,16 @@ def main() -> None:
         raw = _b64mod.b64decode(shot)
         assert raw[:3] == b"\xff\xd8\xff" and len(raw) > 10_000, "应为有效 JPEG"
 
-        from aiclient import DirectGLM
+        from aiclient import DirectGLM as _DirectGLM
 
-        glm_bad = DirectGLM(base_url="http://127.0.0.1:1", model="m",
+        glm_bad = _DirectGLM(base_url="http://127.0.0.1:1", model="m",
                             key_file=str(Path(td) / "no_key.json"))
         try:
             glm_bad.chat("hi")
             raise AssertionError("key 文件缺失应抛 AIOnlineError")
         except AIOnlineError:
             pass
-        glm_dead = DirectGLM(base_url="http://127.0.0.1:1", model="m",
+        glm_dead = _DirectGLM(base_url="http://127.0.0.1:1", model="m",
                              key_file=str(Path(td) / "k.json"))
         (Path(td) / "k.json").write_text('{"apiKey":"test"}', encoding="utf-8")
         try:
@@ -309,16 +346,17 @@ def main() -> None:
         assert cad.gap == 600, "最慢夹到 10 分钟"
         assert AdaptiveCadence(start=0).gap == 60, "起始值也要夹到最快 1 分钟"
 
-        # 3.12c) 巡视回复第三行「人：有/无」：抽出来不进字幕，日语行照常拆
+        # 3.12c) 巡视回复第三行「人：有/无/不确定」：抽出来不进字幕，且不从台词衣服描述推标签
         from aiclient import split_seen_marker
 
-        body, seen = split_seen_marker("你又跑去拿外卖了？\n日：またサボり？\n人：无")
-        assert seen is False and "人：" not in body, (body, seen)
-        assert split_reply(body) == ("你又跑去拿外卖了？", "またサボり？"), split_reply(body)
-        assert split_seen_marker("飙车呢！\n日：飛ばすね！\n人:有")[1] is True
+        body, seen = split_seen_marker("椅背挂着黑衣服，用户不在座位。\n日：上着が椅子に掛かってる。\n人：无")
+        assert seen is False and "衣服" in body, "不能从台词/衣服描述代替显式人身标签"
+        assert split_reply(body) == ("椅背挂着黑衣服，用户不在座位。", "上着が椅子に掛かってる。")
+        assert split_seen_marker("看见用户本人。\n日：人が見える。\n人:有")[1] is True
+        assert split_seen_marker("背景里有东西，但无法判断是不是人。\n日：\n人：不确定")[1] is None
         assert split_seen_marker("a\n日：b\n人：没有")[1] is False
         assert split_seen_marker("只有两行\n日：にぎょう") == ("只有两行\n日：にぎょう", None), "无标记原样返回"
-        assert split_seen_marker("a\n人：看不清") == ("a", None), "说不清：标记行照样抽掉，频率不调"
+        assert split_seen_marker("a\n人：看不清") == ("a", None), "不确定：抽掉标记行但频率不调"
 
         # 3.12d) AI陪玩开关：默认开；save_key 只回写一个键，坏 JSON 不覆盖
         import config as _cfgmod
@@ -355,16 +393,34 @@ def main() -> None:
         autoshots.HISTORY = autoshots.DIR / "history.json"
         jpeg_b64 = _b64mod.b64encode(raw).decode("ascii")
         autoshots.record(jpeg_b64, "这波走得妙", "日：ナイス判断。", "gta5",
-                         "游戏:GTA5剧情；角色:富兰克林")
+                         "游戏:GTA5剧情；角色:富兰克林",
+                         person_img_b64=jpeg_b64, person_present=True,
+                         person_label_source="glm", person_label_model="gpt-6.1-luna")
+        autoshots.record(jpeg_b64, "椅背挂着衣服", "日：", "gta5", "",
+                         person_img_b64=jpeg_b64, person_present=False,
+                         person_label_source="glm", person_label_model="gpt-6.1-luna")
+        autoshots.record("", "不确定", "", "gta5", "",
+                         person_img_b64=jpeg_b64, person_label_source="glm_maybe",
+                         person_label_model="gpt-6.1-luna")
+        assert autoshots.person_label_stats()["present"] == 1
+        assert autoshots.person_label_stats()["absent"] == 1
+        assert autoshots.person_label_stats()["maybe_relabel"] == 1
+        assert autoshots.person_label_stats()["by_model"]["gpt-6.1-luna"] == {"present": 1, "absent": 1}
+        from autoshots import PAGE as _shots_page
+        assert "椅背上的衣服" not in _shots_page  # 标注要求写在视觉提示词，不泄漏/依赖旧台词文本
         autoshots.record("", "只有文字的一条", "", "mhw", "")
         srv2 = autoshots.start_server(port=0)
         port2 = srv2.server_address[1]
         entries = json.loads(_ureq.urlopen(
             f"http://127.0.0.1:{port2}/api/entries", timeout=10).read())
         assert entries[0]["zh"] == "只有文字的一条", entries[:2]
-        assert entries[1]["img"].endswith(".jpg"), entries
+        assert entries[2]["img"].endswith(".jpg"), entries
+        assert entries[2]["person_present"] is False and entries[2]["person_label_source"] == "glm"
+        assert Path(autoshots.DIR / entries[2]["person_img"]).exists()
+        labels_resp = json.loads(_ureq.urlopen(f"http://127.0.0.1:{port2}/api/person-labels", timeout=10).read())
+        assert (labels_resp["present"], labels_resp["absent"], labels_resp["maybe_relabel"]) == (1, 1, 1), labels_resp
         img_bytes = _ureq.urlopen(
-            f"http://127.0.0.1:{port2}/img/{entries[1]['img']}", timeout=10).read()
+            f"http://127.0.0.1:{port2}/img/{entries[2]['img']}", timeout=10).read()
         assert img_bytes[:3] == b"\xff\xd8\xff", "图片接口应返回 JPEG"
         page = _ureq.urlopen(f"http://127.0.0.1:{port2}/", timeout=10).read()
         assert "陪玩记录".encode() in page, "页面应可访问"

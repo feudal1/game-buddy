@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import time
+import urllib.error
 import urllib.request
 
 HISTORY_KEEP = 12  # 重置前最多带多少条历史（user+assistant 合计）
@@ -39,11 +40,7 @@ def split_reply(reply: str) -> tuple[str, str]:
 
 
 def split_seen_marker(reply: str) -> tuple[str, bool | None]:
-    """抽出巡视回复里的「人：有/无」标记行（摄像头里有没有看到用户）。
-
-    返回 (去掉标记行的回复, 看到人)；没有标记或说不清返回 (原文, None)。
-    标记行不进字幕/朗读，所以要在 split_reply 之前抽掉。
-    """
+    """抽出巡视回复里的「人：有/无/不确定」标签行，不允许从台词内容推断。"""
     kept: list[str] = []
     seen: bool | None = None
     found = False
@@ -78,23 +75,26 @@ def state_summary_for(state: dict | None) -> str:
 
 
 class DirectGLM:
-    """智谱 GLM 直连（自动巡视用）：OpenAI 兼容 /chat/completions，支持图片。
+    """主视觉模型 + 可选备用 OpenAI 兼容模型；仅主端点明确额度耗尽时切备用。"""
 
-    key 复用工作助手「AI 模型 Key 设置」写在本机的 zcode-config.json，
-    每次调用现读（工作助手改 key 即时生效）；本仓库不存任何密钥。
-    """
-
-    def __init__(self, base_url: str, model: str, key_file: str):
+    def __init__(self, base_url: str, model: str, key_file: str,
+                 fallback_base_url: str = "", fallback_model: str = "",
+                 fallback_api_key: str = "", on_fallback=None):
         self.base_url = base_url.rstrip("/")
         self.model = model
         self.key_file = key_file
+        self.fallback_base_url = fallback_base_url.rstrip("/")
+        self.fallback_model = fallback_model
+        self.fallback_api_key = fallback_api_key.strip()
+        self.on_fallback = on_fallback
+        self.last_model = self.model
+        self._primary_quota_exhausted = False
 
     def _load_key(self) -> str:
         try:
-            import json as _json
             from pathlib import Path as _Path
 
-            data = _json.loads(_Path(self.key_file).read_text(encoding="utf-8"))
+            data = json.loads(_Path(self.key_file).read_text(encoding="utf-8"))
             key = str(data.get("apiKey") or "").strip()
         except Exception as e:  # noqa: BLE001
             raise AIOnlineError(f"GLM key 文件读不到（{self.key_file}）: {e}") from e
@@ -102,39 +102,86 @@ class DirectGLM:
             raise AIOnlineError(f"GLM key 文件里没有 apiKey（{self.key_file}）")
         return key
 
-    def chat(self, text: str, images: list[str] | None = None) -> str:
-        """一轮对话；images 是 JPEG base64 列表。失败抛 AIOnlineError。"""
-        content: list[dict] = [{"type": "text", "text": text}]
-        for b64 in images or []:
-            content.append(
-                {"type": "image_url",
-                 "image_url": {"url": f"data:image/jpeg;base64,{b64}"}}
+    @staticmethod
+    def _is_quota_exhausted(error: Exception) -> bool:
+        """只把额度/余额耗尽视为可切备用；鉴权、模型名、网络错误都不触发，避免掩盖配置问题。"""
+        if isinstance(error, urllib.error.HTTPError):
+            try:
+                body = error.read(8192).decode("utf-8", "replace").lower()
+            except Exception:
+                body = ""
+            text = f"{body} {error.reason}".lower()
+            quota_words = (
+                "quota", "credit", "balance", "insufficient", "额度", "余额", "用尽", "耗尽",
+                "使用上限", "限额将在", "达到.*上限", "usage limit", "rate limit exceeded",
             )
+            if error.code in (402, 429) and any(word in text for word in quota_words):
+                return True
+            # 401 only qualifies when the body explicitly identifies exhausted quota/credit, not an invalid key.
+            if error.code == 401 and any(word in text for word in ("quota exhausted", "credits exhausted", "额度耗尽", "余额耗尽")):
+                return True
+            return error.code == 400 and any(
+                word in text for word in ("insufficient_quota", "quota exceeded", "额度不足", "余额不足", "余额已用尽", "使用上限")
+            )
+        text = str(error).lower()
+        return any(word in text for word in ("insufficient_quota", "quota exceeded", "额度不足", "余额不足", "余额已用尽", "使用上限", "限额将在"))
+
+    @staticmethod
+    def _content_text(content) -> str:
+        if isinstance(content, str):
+            return content.strip()
+        if isinstance(content, list):
+            return "".join(str(x.get("text") or "") for x in content if isinstance(x, dict)).strip()
+        return ""
+
+    def _post(self, base_url: str, model: str, key: str, content: list[dict]) -> str:
         payload = json.dumps(
-            {"model": self.model, "messages": [{"role": "user", "content": content}]},
+            {"model": model, "messages": [{"role": "user", "content": content}]},
             ensure_ascii=False,
         ).encode("utf-8")
         req = urllib.request.Request(
-            f"{self.base_url}/chat/completions",
+            f"{base_url.rstrip('/')}/chat/completions",
             data=payload,
-            headers={
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {self._load_key()}",
-            },
+            headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"},
             method="POST",
         )
+        with urllib.request.urlopen(req, timeout=120) as r:
+            data = json.loads(r.read().decode("utf-8"))
         try:
-            with urllib.request.urlopen(req, timeout=120) as r:
-                data = json.loads(r.read().decode("utf-8"))
-        except Exception as e:  # noqa: BLE001
-            raise AIOnlineError(f"GLM 直连失败: {e}") from e
-        try:
-            reply = (data["choices"][0]["message"]["content"] or "").strip()
+            reply = self._content_text(data["choices"][0]["message"]["content"])
         except (KeyError, IndexError, TypeError) as e:
             raise AIOnlineError(f"GLM 回复格式异常: {str(data)[:200]}") from e
         if not reply:
             raise AIOnlineError("GLM 回复为空")
         return reply
+
+    def chat(self, text: str, images: list[str] | None = None) -> str:
+        """一轮视觉对话；只有主端点明确额度耗尽时才切 gpt-6.1-luna。"""
+        content: list[dict] = [{"type": "text", "text": text}]
+        for b64 in images or []:
+            content.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}})
+        self.last_model = self.model
+        self._primary_quota_exhausted = False
+        try:
+            return self._post(self.base_url, self.model, self._load_key(), content)
+        except Exception as e:  # noqa: BLE001
+            if not self.fallback_base_url or not self.fallback_model or not self.fallback_api_key \
+                    or not self._is_quota_exhausted(e):
+                if isinstance(e, AIOnlineError):
+                    raise
+                raise AIOnlineError(f"GLM 直连失败: {e}") from e
+            self.last_model = self.fallback_model
+            self._primary_quota_exhausted = True
+            if self.on_fallback:
+                try:
+                    self.on_fallback(f"主模型 {self.model} 返回额度耗尽；切换备用模型 {self.fallback_model}")
+                except Exception:
+                    pass
+            try:
+                return self._post(self.fallback_base_url, self.fallback_model,
+                                  self.fallback_api_key, content)
+            except Exception as fallback_error:  # noqa: BLE001
+                raise AIOnlineError(f"主 GLM 额度耗尽；备用 {self.fallback_model} 也失败: {fallback_error}") from fallback_error
 
 
 class BuddyBrain:

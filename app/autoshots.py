@@ -17,7 +17,7 @@ from typing import Callable
 
 DIR = Path(__file__).with_name("autoshots")
 HISTORY = DIR / "history.json"
-KEEP = 200  # 最多保留多少条（旧文件连带删除）
+KEEP = 500  # 页面/图像与GLM标签共用保留上限；训练集目标 200 有人 + 200 无人，留少量不确定余量
 _lock = threading.Lock()
 _status_provider: Callable[[], dict] | None = None
 
@@ -30,10 +30,22 @@ def set_status_provider(fn: Callable[[], dict] | None) -> None:
     _status_provider = fn
 
 
-def record(img_b64: str, zh: str, ja: str, game: str, state: str) -> dict:
-    """存一条巡视记录；img_b64 为空就只记文字。返回写入的条目。"""
+def record(img_b64: str, zh: str, ja: str, game: str, state: str,
+           person_img_b64: str = "", person_present: bool | None = None,
+           person_label_source: str = "", person_label_model: str = "") -> dict:
+    """存一条巡视记录；person_* 仅由 GLM 明确输出的人身标签填写。"""
     ts = time.strftime("%Y%m%d-%H%M%S")
+    with _lock:
+        hist = _load()
+        # 保留到秒级文件名的同时避免同一秒并发巡视覆盖照片/历史记录。
+        base_ts = ts
+        suffix = 1
+        while (person_img_b64 and (DIR / f"{ts}-person.jpg").exists()) or \
+              (img_b64 and (DIR / f"{ts}.jpg").exists()):
+            ts = f"{base_ts}-{suffix}"
+            suffix += 1
     name = ""
+    person_name = ""
     if img_b64:
         DIR.mkdir(exist_ok=True)
         name = f"{ts}.jpg"
@@ -41,6 +53,13 @@ def record(img_b64: str, zh: str, ja: str, game: str, state: str) -> dict:
             (DIR / name).write_bytes(base64.b64decode(img_b64))
         except (OSError, ValueError):
             name = ""
+    if person_img_b64:
+        DIR.mkdir(exist_ok=True)
+        person_name = f"{ts}-person.jpg"
+        try:
+            (DIR / person_name).write_bytes(base64.b64decode(person_img_b64))
+        except (OSError, ValueError):
+            person_name = ""
     entry = {
         "img": name,
         "time": time.strftime("%Y-%m-%d %H:%M:%S"),
@@ -48,16 +67,21 @@ def record(img_b64: str, zh: str, ja: str, game: str, state: str) -> dict:
         "zh": zh,
         "ja": ja,
         "state": state,
+        "person_img": person_name,
+        "person_present": person_present if isinstance(person_present, bool) and person_name else None,
+        "person_label_source": person_label_source if person_name and (isinstance(person_present, bool) or person_label_source == "glm_maybe") else "",
+        "person_label_model": person_label_model if person_name and (isinstance(person_present, bool) or person_label_source == "glm_maybe") else "",
     }
     with _lock:
         hist = _load()
         hist.insert(0, entry)
         for old in hist[KEEP:]:
-            if old.get("img"):
-                try:
-                    (DIR / old["img"]).unlink()
-                except OSError:
-                    pass
+            for key in ("img", "person_img"):
+                if old.get(key):
+                    try:
+                        (DIR / old[key]).unlink()
+                    except OSError:
+                        pass
         hist = hist[:KEEP]
         try:
             DIR.mkdir(exist_ok=True)
@@ -72,6 +96,32 @@ def record(img_b64: str, zh: str, ja: str, game: str, state: str) -> dict:
 def history() -> list[dict]:
     with _lock:
         return _load()
+
+
+def person_label_stats() -> dict:
+    """Counts only labels explicitly emitted by vision model and paired with saved camera images."""
+    rows = [e for e in history() if e.get("person_img") and e.get("person_label_source") == "glm"]
+    present = sum(e.get("person_present") is True for e in rows)
+    absent = sum(e.get("person_present") is False for e in rows)
+    per_class_target = 200
+    all_rows = history()
+    maybe_relabel = sum(e.get("person_label_source") == "glm_maybe" for e in all_rows)
+    models = {}
+    for e in rows:
+        name = str(e.get("person_label_model") or "unknown")
+        item = models.setdefault(name, {"present": 0, "absent": 0})
+        item["present" if e.get("person_present") is True else "absent"] += 1
+    return {
+        "total": present + absent,
+        "present": present,
+        "absent": absent,
+        "maybe_relabel": maybe_relabel,
+        "by_model": models,
+        "target_per_class": per_class_target,
+        "training_ready": present >= per_class_target and absent >= per_class_target,
+        "by_model": models,
+        "source": "glm",
+    }
 
 
 def _load() -> list[dict]:
@@ -102,11 +152,23 @@ PAGE = """<!doctype html>
          padding:5px 10px;display:inline-block}
   img{width:100%;border-radius:8px;display:block;margin-top:10px;cursor:zoom-in}
   .empty{color:#8b949e;text-align:center;padding:60px 0;max-width:880px;margin:0 auto}
+  .label-strip{max-width:880px;margin:0 auto 14px;color:#9da7b3;font-size:12px}
 </style></head><body>
 <h1>🎮 陪玩记录<span class="sub" id="cnt"></span></h1>
+<div class="label-strip" id="labels">视觉标注统计加载中…</div>
 <div id="list"><div class="empty">加载中…</div></div>
 <script>
 const GAME = {gta5:"GTA5剧情", mhw:"怪猎世界", l4d2:"求生之路"};
+let labels = {total:0,present:0,absent:0,maybe_relabel:0,target_per_class:200};
+const labelInfo = async () => {
+  try {
+    labels = await (await fetch('/api/person-labels')).json();
+    document.getElementById('labels').textContent =
+      `视觉标注 ${labels.total} 条（有人 ${labels.present} / 无人 ${labels.absent}）` +
+      (labels.maybe_relabel ? ` · 待复核 ${labels.maybe_relabel}` : '') +
+      (labels.training_ready ? ' · 可训练' : ` · 每类目标 ${labels.target_per_class}`);
+  } catch {}
+};
 const esc = s => (s||"").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 async function load(){
   try{
@@ -128,7 +190,7 @@ async function load(){
     document.getElementById('list').innerHTML = '<div class="empty">加载失败：'+esc(String(e))+'</div>';
   }
 }
-load(); setInterval(load, 30000);
+load(); labelInfo(); setInterval(load, 30000); setInterval(labelInfo, 30000);
 </script></body></html>
 """
 
@@ -142,6 +204,9 @@ def _make_handler():
                     self._reply(200, "text/html; charset=utf-8", PAGE.encode("utf-8"))
                 elif path == "/api/entries":
                     body = json.dumps(history(), ensure_ascii=False).encode("utf-8")
+                    self._reply(200, "application/json; charset=utf-8", body)
+                elif path == "/api/person-labels":
+                    body = json.dumps(person_label_stats(), ensure_ascii=False).encode("utf-8")
                     self._reply(200, "application/json; charset=utf-8", body)
                 elif path == "/api/idle-cam":
                     data = _status_provider() if _status_provider else {"enabled": False}

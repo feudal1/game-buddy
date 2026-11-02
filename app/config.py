@@ -59,15 +59,15 @@ DEFAULTS: dict[str, Any] = {
     },
     # 闲时看一眼：游戏离线时每 N 分钟用转头摄像头拍一张，看看用户在干嘛 + 主动说一句（0=关）。
     # 和自动巡视同一条链路（直连 GLM 视觉 → 字幕+朗读 → 8797 记录页）。
-    # url = ts-assistant 简易机器人板的 HTTP 地址（/info 列接口）；angle = 拍前先转到的角度（None=不动）；
-    # speed = 转头速度 °/s（用户要求 ≤5，慢转不吓人）。手动触发：往 8796 发 {"cmd":"idle_look"}
+    # url = ts-assistant 简易机器人板的 HTTP 地址；angle=null 表示保持镜头当前方向。
     "idle_cam": {"minutes": 0, "url": "http://192.168.1.50:8080", "angle": None, "speed": 5},
     "glm_api": {
         "base_url": "https://open.bigmodel.cn/api/paas/v4",
         "model": "glm-5.3-flash",
-        # key 复用工作助手「AI 模型 Key 设置」的本机文件，不在这里存密钥
         "key_file": "E:/code/ts-assistant/.local/zcode-config.json",
     },
+    # 用户指定的 Luna 备用视觉端点；该账户若暂时没有 Luna 渠道，额度 fallback 会给出明确失败日志。
+    "fallback_api": {"base_url": "https://wawazz.xyz/v1", "model": "gpt-6.1-luna", "api_key": ""},
     # 对话上下文多久重置一次（分钟）；战况数字每次现拼，重置不影响
     "context_reset_minutes": 60,
     # TTS：见 app/tts.py。auto = 天津风GSV推理子进程 → gsv-lite(8791) → api_role(9880) → SAPI 兜底
