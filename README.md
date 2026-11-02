@@ -33,8 +33,10 @@ Ctrl+Alt+G/B ──▶ app/main.py ──┬─[ai_mode=zcode]─▶ node zcode.
 2. 装 GTA5 数据源（可选）：仓库根目录 `python install_gta5.py`
    （自动找 GTA V 增强版，装 ScriptHookV 本体+SDK，编译 `plugin/gta5_game_state.cpp`
    为 .asi 放游戏根目录，状态路径写进 `gta5.state_file`；`--uninstall` 一键还原）
-3. 确认工作助手在跑（chat-proxy 8787）；开机随 ts-assistant `t.ps1` 自动拉起本应用，
-   或双击 `start_game_buddy.bat`。
+3. 工作助手（chat-proxy 8787）可选；游戏陪玩**不依赖工作助手开机启动**，需要这台电脑自动陪玩时，注册独立任务：
+   `powershell -ExecutionPolicy Bypass -File register-boot-task.ps1`
+   （试跑加 `-Test`；不想这台电脑启动陪玩就不要注册，已注册则用 `-Unregister` 取消）。
+   也可以随时双击 `start_game_buddy.bat` 手动启动。独立任务会同时拉起 game-buddy 和 gsv-lite TTS。
 
 游戏内验证：控制台 `meta list` / `sm plugins list` 能看到 GameBuddyState；
 `sm_gbstate` 打印当前计数。**只在单人/本地服加载，打官方匹配不加载，无 VAC 风险。**
