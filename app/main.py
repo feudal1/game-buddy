@@ -466,14 +466,12 @@ class BuddyApp:
 
     def _idle_cam_loop(self) -> None:
         """游戏离线时每 idle_cam.minutes 分钟：转头摄像头拍一张 → 看看用户在干嘛，主动说一句。"""
-        from camera import snap_b64
-
         cfg = self.cfg.get("idle_cam") or {}
         gap = float(cfg.get("minutes") or 0) * 60
-        base = str(cfg.get("url") or "")
         angle = cfg.get("angle")
-        log(f"闲时看一眼: 游戏离线时每 {gap / 60:.0f} 分钟用摄像头 {base} 看看用户"
-            f"（{'先转到 %s°' % angle if angle is not None else '镜头停哪拍哪'}，直连 GLM）")
+        log(f"闲时看一眼: 游戏离线时每 {gap / 60:.0f} 分钟用摄像头 {cfg.get('url')} 看看用户"
+            f"（{'先以 %s°/s 转到 %s°' % (cfg.get('speed', 5), angle) if angle is not None else '镜头停哪拍哪'}"
+            "，直连 GLM；手动触发往 8796 发 {\"cmd\":\"idle_look\"}）")
         last = time.time()  # 开机随工作助手拉起，别一登录就拍：先等满一个周期
         fails = 0
         while True:
@@ -483,26 +481,41 @@ class BuddyApp:
                 continue
             if self._game_online():
                 continue  # 在游戏里由自动巡视（截屏）负责，退出游戏后到点就看
-            try:
-                img = snap_b64(base, angle)
+            if self._idle_cam_look("auto"):
                 fails = 0
-            except Exception as e:  # noqa: BLE001
+                last = now
+            else:
                 fails += 1
                 # 第一次没拍到多半是工作助手页面正在推流占着摄像头：2 分钟后再试一次；
                 # 连着失败（板子掉线）就等下个周期，别刷日志
                 last = now - gap + 120 if fails == 1 else now
-                log(f"闲时看一眼拍照失败({fails}): {e}")
-                continue
-            last = now
-            prompt = (
-                "你是用户的陪玩搭档「小悠」，用户现在没在打游戏。这张照片是你装在桌边"
-                "转头摄像头上拍到的用户现场（可能在办公、吃饭、看手机、发呆，也可能不在座位）。"
-                "看看用户在干嘛，像熟人一样自然地说一两句口语：打个招呼、吐槽或关心一下；"
-                "看不到人就说说你看到的东西；别用书面语、括号注释和 markdown。"
-                "输出固定两行：第一行中文字幕；第二行以「日：」开头，"
-                "是第一行内容的自然日语口语（供天津风语音朗读，短句）。"
-            )
-            self.jobs.put(("autochat", {"text": prompt, "img": img, "label": "闲时·摄像头"}))
+
+    def _idle_cam_look(self, reason: str = "auto") -> bool:
+        """转头摄像头拍一张 → 排进 autochat 任务（字幕+朗读+记录页）。返回是否拍到。
+
+        reason=manual 是 8796 口 {"cmd":"idle_look"} 手动触发：不管游戏在不在线都拍，失败上字幕提示。
+        """
+        from camera import snap_b64
+
+        cfg = self.cfg.get("idle_cam") or {}
+        try:
+            img = snap_b64(str(cfg.get("url") or ""), cfg.get("angle"),
+                           speed=int(cfg.get("speed") or 5))
+        except Exception as e:  # noqa: BLE001
+            log(f"闲时看一眼拍照失败[{reason}]: {e}")
+            if reason == "manual":
+                self.ui.put(("notice", f"（摄像头没拍到: {str(e)[:80]}）"))
+            return False
+        prompt = (
+            "你是用户的陪玩搭档「小悠」，用户现在没在打游戏。这张照片是你装在桌边"
+            "转头摄像头上拍到的用户现场（可能在办公、吃饭、看手机、发呆，也可能不在座位）。"
+            "看看用户在干嘛，像熟人一样自然地说一两句口语：打个招呼、吐槽或关心一下；"
+            "看不到人就说说你看到的东西；别用书面语、括号注释和 markdown。"
+            "输出固定两行：第一行中文字幕；第二行以「日：」开头，"
+            "是第一行内容的自然日语口语（供天津风语音朗读，短句）。"
+        )
+        self.jobs.put(("autochat", {"text": prompt, "img": img, "label": "闲时·摄像头"}))
+        return True
 
     def _look_call(self, question: str, img: str) -> None:
         """看图：用户框选的画面 + 可选问题 → 直连 GLM 视觉 → 字幕+语音+记录。"""
@@ -731,9 +744,17 @@ class BuddyApp:
                 continue
             try:
                 msg = json.loads(raw)
-                text = msg.get("text", "") if msg.get("cmd", "show") == "show" else ""
+                if not isinstance(msg, dict):
+                    raise ValueError
+                cmd = str(msg.get("cmd", "show"))
+                text = msg.get("text", "") if cmd == "show" else ""
             except ValueError:
-                text = raw
+                cmd, text = "show", raw
+            if cmd == "idle_look":
+                # 手动触发闲时看一眼（不管游戏在不在线）；拍照是网络 I/O，别卡住推送口
+                threading.Thread(target=self._idle_cam_look, args=("manual",),
+                                 daemon=True, name="gb-idlecam-manual").start()
+                continue
             if text:
                 self.ui.put(("text", text))
 

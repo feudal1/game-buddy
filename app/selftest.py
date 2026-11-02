@@ -371,9 +371,10 @@ def main() -> None:
         # 第一张半路断连 → 自动重试一次成功
         got = _b64mod.b64decode(snap_b64(fb_base, None, timeout=5))
         assert got == raw and board["snaps"] == 2, ("断连应重试", board)
-        # 给了角度：先 POST /move 再拍
+        # 给了角度：先 POST /move 再拍；speed 默认 5°/s（用户要求 ≤5），可传
         snap_b64(fb_base, 90, timeout=5)
-        assert board["moves"] == [{"angle": 90, "speed": 60}], board["moves"]
+        snap_b64(fb_base, 30, timeout=5, speed=3)
+        assert board["moves"] == [{"angle": 90, "speed": 5}, {"angle": 30, "speed": 3}], board["moves"]
         # 推流占用 → 503，不重试，报 camera busy
         board["busy"], before = True, board["snaps"]
         try:

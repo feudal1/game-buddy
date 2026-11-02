@@ -25,10 +25,16 @@ def _board_message(data: bytes, fallback: str) -> str:
         return fallback
 
 
-def move(base: str, angle: int, speed: int = 60, timeout: float = 15.0) -> int:
-    """转头到 angle（0~180），板子匀速走完才返回；返回实际停下的角度。"""
+def move(base: str, angle: int, speed: int = 5, timeout: float = 15.0) -> int:
+    """转头到 angle（0~180），板子匀速走完才返回；返回实际停下的角度。
+
+    speed 单位 °/s（固件 duration = span/speed，最小 1）。默认 5°/s 慢转不吓人；
+    超时按最坏行程 180° 算，别在半路掐断连接。
+    """
     angle = max(0, min(180, int(angle)))
-    body = json.dumps({"angle": angle, "speed": int(speed)}).encode()
+    speed = max(1, int(speed))
+    timeout = max(timeout, 180 / speed + 10)
+    body = json.dumps({"angle": angle, "speed": speed}).encode()
     req = urllib.request.Request(
         f"{base.rstrip('/')}/move", data=body,
         headers={"Content-Type": "application/json"}, method="POST",
@@ -46,8 +52,8 @@ def move(base: str, angle: int, speed: int = 60, timeout: float = 15.0) -> int:
 
 
 def snap_b64(base: str, angle: int | None = None, preview: bool = False,
-             timeout: float = 20.0, attempts: int = 2) -> str:
-    """拍一张 JPEG 返回 base64。angle 给了就先转到该角度再拍（None=镜头停哪拍哪）。
+             timeout: float = 20.0, attempts: int = 2, speed: int = 5) -> str:
+    """拍一张 JPEG 返回 base64。angle 给了就先以 speed °/s 转到该角度再拍（None=镜头停哪拍哪）。
 
     板子偶发半路断连（Content-Length 没发完就 close，客户端见 IncompleteRead），
     实测连拍几乎都成，所以默认重试一次。
@@ -56,7 +62,7 @@ def snap_b64(base: str, angle: int | None = None, preview: bool = False,
     if not base:
         raise CameraError("没配摄像头地址（idle_cam.url）")
     if angle is not None:
-        move(base, angle, timeout=timeout)
+        move(base, angle, speed=speed, timeout=timeout)
     url = f"{base}/snap" + ("?preview=1" if preview else "")
     last_err: Exception | None = None
     for i in range(max(1, attempts)):
