@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import threading
 import time
+import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -527,6 +528,78 @@ def main() -> None:
 
         w.stop()
         srv.shutdown()
+
+        # 3.13) aiped：动行抽取 + 事件节流 + HTTP 口端到端（假 buddy，不 import main）
+        import aiped as _aiped
+        import queue as _queue
+
+        kept, cmds = _aiped.extract_commands('好啊\n日：はい\n动：[{"action":"wander"}]')
+        assert cmds == [{"action": "wander"}], cmds
+        assert "动：" not in kept and "好啊" in kept, kept
+        kept2, cmds2 = _aiped.extract_commands("就跟着你\n日：ついていくよ")
+        assert cmds2 == [] and "跟着" in kept2, (kept2, cmds2)
+        _, bad = _aiped.extract_commands("动：[坏的")
+        assert bad == [], bad
+
+        _aiped._last_llm = 0.0
+        txt, need = _aiped.build_user_text(
+            {"you": {"health": 99}, "events": [{"type": "user_text", "text": "你好"}]})
+        assert need and "你好" in txt and "当前局势" in txt, (need, txt)
+        _aiped._last_llm = time.monotonic()  # 模拟 handle_state 刚成功对话过
+        _, need = _aiped.build_user_text({"events": []})
+        assert not need, "刚说过话，无事件不应触发"
+        _aiped._last_llm = time.monotonic() - _aiped.AUTO_TICK_SEC - 1
+        _, need = _aiped.build_user_text({"events": []})
+        assert need, "超时应自主活跃"
+        _aiped._last_llm = time.monotonic() - 1
+        _, need = _aiped.build_user_text(
+            {"events": [{"type": "damage", "who": "you", "amount": 10}]})
+        assert not need, "受伤在冷却内不应触发"
+
+        class _FakeAipedBrain:
+            def __init__(self):
+                self.calls = 0
+
+            def chat(self, t):
+                self.calls += 1
+                return "收到啦，跟着你\n日：ついていく\n动：[{\"action\":\"follow\"}]"
+
+        class _FakeBuddy:
+            def __init__(self):
+                self.brain = _FakeAipedBrain()
+                self.ui = _queue.Queue()
+                self.speak_q = _queue.Queue()
+
+        fb = _FakeBuddy()
+        asrv = _aiped.start_server(fb, 0, log=lambda m: None)
+        aport = asrv.server_address[1]
+
+        def _aiped_post(body: bytes) -> dict:
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{aport}/aiped/state", data=body,
+                headers={"Content-Type": "application/json"}, method="POST")
+            with urllib.request.urlopen(req, timeout=10) as r:
+                return json.loads(r.read().decode("utf-8"))
+
+        _aiped._last_llm = 0.0
+        resp = _aiped_post(json.dumps(
+            {"you": {"health": 100},
+             "events": [{"type": "user_text", "text": "跟我走"}]},
+            ensure_ascii=False).encode("utf-8"))
+        assert resp["say"] == "收到啦，跟着你", resp
+        assert resp["commands"] == [{"action": "follow"}], resp
+        sub = fb.ui.get_nowait()
+        assert sub[0] == "text" and sub[1]["text"] == "收到啦，跟着你", sub
+        assert fb.speak_q.get_nowait() == (sub[1]["sub_id"], "ついていく")
+        resp2 = _aiped_post(b'{"events": []}')
+        assert resp2 == {"say": "", "commands": []}, resp2
+        assert fb.brain.calls == 1, fb.brain.calls  # 节流生效，没再调 brain
+        try:
+            _aiped_post("{坏的".encode("utf-8"))
+            raise AssertionError("坏 JSON 应 400")
+        except urllib.error.HTTPError as e:
+            assert e.code == 400, e.code
+        asrv.shutdown()
 
     print("SELFTEST OK")
 

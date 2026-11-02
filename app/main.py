@@ -234,6 +234,14 @@ class BuddyApp:
         except Exception as e:  # noqa: BLE001
             log(f"陪玩记录页不可用: {e}")
 
+        # ---- FiveM AI 陪玩人物口（fivem-ai-ped 资源直连，对话/字幕/语音复用本管线）----
+        try:
+            from aiped import start_server as aiped_start
+
+            aiped_start(self, 8809, log=log)
+        except Exception as e:  # noqa: BLE001
+            log(f"AI陪玩人物口不可用: {e}")
+
         # ---- 自动巡视：每 N 分钟截图看一眼，主动说一句（游戏在线时）----
         # GLM 直连客户端无条件建（构造不做 I/O）：zcode 模式下热键看图也走它
         glm_cfg = self.cfg.get("glm_api") or {}
