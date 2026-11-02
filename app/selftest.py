@@ -322,6 +322,76 @@ def main() -> None:
             assert e.code == 404, e.code
         srv2.shutdown()
 
+        # 3.14) 闲时看一眼：假舵机板（/snap /move）+ 半路断连重试 + busy/掉线错误路径
+        from http.server import BaseHTTPRequestHandler as _BH, HTTPServer as _HS
+
+        from camera import CameraError, snap_b64
+
+        board = {"snaps": 0, "moves": [], "busy": False, "truncate_first": True}
+
+        class FakeBoard(_BH):
+            def log_message(self, *_a):  # noqa: D102
+                pass
+
+            def _json(self, code, obj):
+                body = json.dumps(obj).encode()
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self):  # noqa: N802
+                if not self.path.startswith("/snap"):
+                    return self._json(404, {"ok": False, "message": "not found"})
+                board["snaps"] += 1
+                if board["busy"]:
+                    return self._json(503, {"ok": False, "message": "camera busy; stop stream first"})
+                self.send_response(200)
+                self.send_header("Content-Type", "image/jpeg")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                if board["truncate_first"]:
+                    board["truncate_first"] = False
+                    self.wfile.write(raw[: len(raw) // 2])  # 模拟板子发一半就 close
+                    return
+                self.wfile.write(raw)
+
+            def do_POST(self):  # noqa: N802
+                n = int(self.headers.get("Content-Length") or 0)
+                payload = json.loads(self.rfile.read(n) or b"{}")
+                if self.path != "/move":
+                    return self._json(404, {"ok": False, "message": "not found"})
+                board["moves"].append(payload)
+                self._json(200, {"ok": True, "angle": payload.get("angle")})
+
+        fb = _HS(("127.0.0.1", 0), FakeBoard)
+        threading.Thread(target=fb.serve_forever, daemon=True).start()
+        fb_base = f"http://127.0.0.1:{fb.server_address[1]}"
+        # 第一张半路断连 → 自动重试一次成功
+        got = _b64mod.b64decode(snap_b64(fb_base, None, timeout=5))
+        assert got == raw and board["snaps"] == 2, ("断连应重试", board)
+        # 给了角度：先 POST /move 再拍
+        snap_b64(fb_base, 90, timeout=5)
+        assert board["moves"] == [{"angle": 90, "speed": 60}], board["moves"]
+        # 推流占用 → 503，不重试，报 camera busy
+        board["busy"], before = True, board["snaps"]
+        try:
+            snap_b64(fb_base, None, timeout=5)
+            raise AssertionError("busy 应抛 CameraError")
+        except CameraError as e:
+            assert "camera busy" in str(e) and board["snaps"] == before + 1, (e, board)
+        board["busy"] = False
+        fb.shutdown()
+        # 板子掉线 → CameraError（重试后仍失败）
+        try:
+            snap_b64("http://127.0.0.1:1", None, timeout=2)
+            raise AssertionError("掉线应抛 CameraError")
+        except CameraError as e:
+            assert "不通" in str(e), e
+        idle_cfg = _load_cfg()["idle_cam"]
+        assert {"minutes", "url", "angle"} <= set(idle_cfg), idle_cfg
+
         # AI 不在线
         brain_dead = BuddyBrain("http://127.0.0.1:1/api/chat", "x")
         try:

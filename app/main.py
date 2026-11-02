@@ -229,19 +229,26 @@ class BuddyApp:
             log(f"陪玩记录页不可用: {e}")
 
         # ---- 自动巡视：每 N 分钟截图看一眼，主动说一句（游戏在线时）----
+        # GLM 直连客户端无条件建（构造不做 I/O）：zcode 模式下热键看图也走它
+        glm_cfg = self.cfg.get("glm_api") or {}
+        self.glm = DirectGLM(
+            base_url=glm_cfg.get("base_url", "https://open.bigmodel.cn/api/paas/v4"),
+            model=glm_cfg.get("model", "glm-5.3-flash"),
+            key_file=glm_cfg.get(
+                "key_file", "E:/code/ts-assistant/.local/zcode-config.json"),
+        )
         self._last_auto_chat = 0.0
         auto_min = float(self.cfg.get("auto_chat_minutes") or 0)
         if auto_min > 0:
-            glm_cfg = self.cfg.get("glm_api") or {}
-            self.glm = DirectGLM(
-                base_url=glm_cfg.get("base_url", "https://open.bigmodel.cn/api/paas/v4"),
-                model=glm_cfg.get("model", "glm-5.3-flash"),
-                key_file=glm_cfg.get(
-                    "key_file", "E:/code/ts-assistant/.local/zcode-config.json"),
-            )
             self._auto_chat_sec = auto_min * 60
             threading.Thread(target=self._auto_chat_loop, daemon=True,
                              name="gb-auto").start()
+
+        # ---- 闲时看一眼：游戏离线时每 N 分钟用转头摄像头看看用户在干嘛 ----
+        idle_cfg = self.cfg.get("idle_cam") or {}
+        if float(idle_cfg.get("minutes") or 0) > 0:
+            threading.Thread(target=self._idle_cam_loop, daemon=True,
+                             name="gb-idlecam").start()
 
         self.root.after(80, self._poll_queue)
         hk_in = self.cfg["hotkeys"]["input"].get("key", "G")
@@ -457,6 +464,46 @@ class BuddyApp:
                 prompt += f"\n\n[实时战况] {summary}"
             self.jobs.put(("autochat", {"text": prompt, "img": img}))
 
+    def _idle_cam_loop(self) -> None:
+        """游戏离线时每 idle_cam.minutes 分钟：转头摄像头拍一张 → 看看用户在干嘛，主动说一句。"""
+        from camera import snap_b64
+
+        cfg = self.cfg.get("idle_cam") or {}
+        gap = float(cfg.get("minutes") or 0) * 60
+        base = str(cfg.get("url") or "")
+        angle = cfg.get("angle")
+        log(f"闲时看一眼: 游戏离线时每 {gap / 60:.0f} 分钟用摄像头 {base} 看看用户"
+            f"（{'先转到 %s°' % angle if angle is not None else '镜头停哪拍哪'}，直连 GLM）")
+        last = time.time()  # 开机随工作助手拉起，别一登录就拍：先等满一个周期
+        fails = 0
+        while True:
+            time.sleep(min(5.0, gap))
+            now = time.time()
+            if now - last < gap:
+                continue
+            if self._game_online():
+                continue  # 在游戏里由自动巡视（截屏）负责，退出游戏后到点就看
+            try:
+                img = snap_b64(base, angle)
+                fails = 0
+            except Exception as e:  # noqa: BLE001
+                fails += 1
+                # 第一次没拍到多半是工作助手页面正在推流占着摄像头：2 分钟后再试一次；
+                # 连着失败（板子掉线）就等下个周期，别刷日志
+                last = now - gap + 120 if fails == 1 else now
+                log(f"闲时看一眼拍照失败({fails}): {e}")
+                continue
+            last = now
+            prompt = (
+                "你是用户的陪玩搭档「小悠」，用户现在没在打游戏。这张照片是你装在桌边"
+                "转头摄像头上拍到的用户现场（可能在办公、吃饭、看手机、发呆，也可能不在座位）。"
+                "看看用户在干嘛，像熟人一样自然地说一两句口语：打个招呼、吐槽或关心一下；"
+                "看不到人就说说你看到的东西；别用书面语、括号注释和 markdown。"
+                "输出固定两行：第一行中文字幕；第二行以「日：」开头，"
+                "是第一行内容的自然日语口语（供天津风语音朗读，短句）。"
+            )
+            self.jobs.put(("autochat", {"text": prompt, "img": img, "label": "闲时·摄像头"}))
+
     def _look_call(self, question: str, img: str) -> None:
         """看图：用户框选的画面 + 可选问题 → 直连 GLM 视觉 → 字幕+语音+记录。"""
         prompt = "你是用户的游戏陪玩搭档「小悠」，正看到用户框选的游戏画面。"
@@ -474,7 +521,7 @@ class BuddyApp:
             prompt += f"\n\n[实时战况] {summary}"
         self._autochat_call(prompt, img)
 
-    def _autochat_call(self, text: str, img: str) -> None:
+    def _autochat_call(self, text: str, img: str, label: str = "") -> None:
         """自动巡视：直连智谱 GLM（能看图），回复走现有字幕+语音管线。"""
         try:
             reply = self.glm.chat(text, [img] if img else None)
@@ -494,7 +541,7 @@ class BuddyApp:
             from autoshots import record
 
             snap = self._snapshot() or {}
-            record(img, zh, ja, str(snap.get("game", "")),
+            record(img, zh, ja, label or str(snap.get("game", "")),
                    state_summary_for(snap))
         except Exception as e:  # noqa: BLE001
             log(f"巡视记录落盘失败: {e}")
@@ -542,7 +589,7 @@ class BuddyApp:
                     self._zcode_call(text)
                 # 自动巡视直连 GLM（zcode 模型无视觉，chat-proxy 又多一跳）
                 for p in autochats:
-                    self._autochat_call(p["text"], p.get("img", ""))
+                    self._autochat_call(p["text"], p.get("img", ""), p.get("label", ""))
                 continue
 
             # 优先级：截图问话 > 文字主动 > 自动巡视 > 战况事件 > 连麦续说
@@ -552,7 +599,7 @@ class BuddyApp:
             for text in manuals:
                 self._call(f"（用户说）{text}", manual=True, requeue_on_fail=False)
             for p in autochats:
-                self._autochat_call(p["text"], p.get("img", ""))
+                self._autochat_call(p["text"], p.get("img", ""), p.get("label", ""))
 
             now = time.time()
             if self.pending_events and now - self.last_auto >= auto_gap:

@@ -19,6 +19,7 @@ Ctrl+Alt+G/B ──▶ app/main.py ──┬─[ai_mode=zcode]─▶ node zcode.
                                └─[ai_mode=proxy]─▶ chat-proxy GLM-5.3-Flash → 两行输出
                                                    （中文字幕+日：）→ 天津风 GSV 朗读
                                                       （py -3.12 子进程）→ 读完→继续
+游戏离线时 ─(idle_cam 每 30 分钟)─▶ 转头摄像头 192.168.1.50:8080/snap ─▶ GLM 视觉 → 字幕+朗读+记录页
 ```
 
 ## 安装（一次性）
@@ -61,6 +62,7 @@ GTA5：进故事模式后游戏根目录出现 `game_buddy_state_gta5.json` 且�
 - `speak_loop.mode`：`always`=读完接着聊（默认）；`off`=只在战况事件时说话
 - `min_auto_interval_sec`：事件吐槽最小间隔；`context_reset_minutes`：上下文重置周期
 - `auto_chat_minutes`：自动巡视——游戏在线时每 N 分钟全屏截图看一眼 + 主动说一句（0=关；直连智谱 GLM 视觉，回复上字幕+天津风朗读）。每轮截图和台词自动存档：**陪玩记录页 http://127.0.0.1:8797/**（暗色卡片流，30s 自动刷新，最多留 200 条）
+- `idle_cam`：闲时看一眼——**游戏离线时**每 `minutes` 分钟用 ts-assistant 的转头摄像头（简易机器人板，`url` 默认 `http://192.168.1.50:8080`，接口清单看 `<url>/info`）拍一张，看看用户在干嘛 + 主动说一句；`angle` 设 0~180 则拍前先转到该角度（null=镜头停哪拍哪）。同自动巡视一条链路，记录页标签「闲时·摄像头」。启动后先等满一个周期再拍；板子被工作助手页面推流占住（503 busy）2 分钟后重试一次。`minutes` 0=关
 
 外部程序推字幕：往 `127.0.0.1:8796` 发 UTF-8，纯文本或 `{"cmd":"show","text":"..."}`。
 

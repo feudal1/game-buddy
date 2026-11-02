@@ -42,6 +42,10 @@ DEFAULTS: dict[str, Any] = {
     # 自动巡视：游戏在线时每 N 分钟全屏截图看一眼 + 主动说一句（0=关）。
     # 直连智谱 GLM（glm_api，能看图），回复上字幕 + 天津风朗读；config.json 设 5 启用
     "auto_chat_minutes": 0,
+    # 闲时看一眼：游戏离线时每 N 分钟用转头摄像头拍一张，看看用户在干嘛 + 主动说一句（0=关）。
+    # 和自动巡视同一条链路（直连 GLM 视觉 → 字幕+朗读 → 8797 记录页）。
+    # url = ts-assistant 简易机器人板的 HTTP 地址（/info 列接口）；angle = 拍前先转到的角度（None=不动）
+    "idle_cam": {"minutes": 0, "url": "http://192.168.1.50:8080", "angle": None},
     "glm_api": {
         "base_url": "https://open.bigmodel.cn/api/paas/v4",
         "model": "glm-5.3-flash",
