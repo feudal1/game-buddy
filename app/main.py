@@ -624,6 +624,15 @@ class BuddyApp:
         now = time.time()
         enabled = self._idle_gap > 0
         auto_on = self._auto_chat_on
+        auto_gap_sec = round(self.cadence.gap) if auto_on else None
+        if not self._ai_buddy or not self._game_online() or auto_gap_sec is None:
+            auto_activity = "off"
+        elif auto_gap_sec <= 120:
+            auto_activity = "high"
+        elif auto_gap_sec <= 300:
+            auto_activity = "medium"
+        else:
+            auto_activity = "low"
         return {
             "enabled": enabled,
             "minutes": self._idle_gap / 60,
@@ -635,7 +644,8 @@ class BuddyApp:
             "angle": cfg.get("angle"),
             "ai_buddy": self._ai_buddy,
             "auto_enabled": auto_on,
-            "auto_gap_sec": round(self.cadence.gap) if auto_on else None,
+            "auto_gap_sec": auto_gap_sec,
+            "auto_activity": auto_activity,
             "auto_next_at": self._last_auto_chat + self.cadence.gap if auto_on else None,
             "auto_last_seen": self.cadence.last_seen if auto_on else None,
         }
