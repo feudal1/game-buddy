@@ -37,7 +37,6 @@ import autoshots
 GB_PORT = 8796
 IDLE_CAM_LABEL = "闲时·摄像头"  # 记录页标签 / autochat 任务标记
 PERSON_LABEL_PROBE = "人员标签校验"  # 只让视觉模型判有/无人，不显示、不朗读、不计训练样本
-CAM_RETRY_SEC = 300   # 游戏内巡视摄像头没拍到后，这么久内只截屏不再拍（板子掉线别每轮卡十几秒）
 BG = "black"          # 透明色键
 FILL = "#FFD54A"      # 歌词金黄
 OUTLINE = "#101010"
@@ -264,7 +263,7 @@ class BuddyApp:
         )
         # ---- AI陪玩总开关（任务栏按钮切换）+ 统一自适应节奏（游戏里巡视 / 闲时看一眼共用一条间隔） ----
         self._ai_buddy = bool(self.cfg.get("ai_buddy", True))
-        self._cam_skip_until = 0.0  # 游戏内巡视摄像头没拍到后的冷却截止时间
+        self._user_spoke_recently = False  # 游戏里不看摄像头：这轮巡视之间用户有没有说话（调频靠对话）
         self._auto_chat_on = float(self.cfg.get("auto_chat_minutes") or 0) > 0  # 数值只当开关
         idle_cfg = self.cfg.get("idle_cam") or {}
         self._idle_on = float(idle_cfg.get("minutes") or 0) > 0  # 数值只当开关
@@ -507,16 +506,17 @@ class BuddyApp:
         self._reschedule()
 
     def _buddy_loop(self) -> None:
-        """AI陪玩主动看一眼的统一循环：到点后游戏在线 → 游戏里巡视（全屏截图 + 摄像头拍座位 + 战况），
-        游戏离线 → 闲时看一眼（转头摄像头）。两种模式共用 self.cadence 一条间隔，
-        挡内按摄像头看没看到人 ×2/÷2 自适应，第一次看到/没看到人自动切到中挡。
+        """AI陪玩主动看一眼的统一循环：到点后游戏在线 → 游戏里巡视（全屏截图 + 战况），
+        游戏离线 → 闲时看一眼（转头摄像头）。两种模式共用 self.cadence 一条间隔：
+        游戏里调频靠对话（这轮间隔里说过话=÷2，一句话没有=×2，不拍摄像头），
+        闲时靠摄像头看人在不在；第一次变化都自动切到中挡。
 
         标签只使用视觉模型明确的「人：有/无」行；不要从台词里是否提衣服/椅子推断。
         """
         cad = self.cadence
         modes = [m for m, on in (("游戏里巡视", self._auto_chat_on), ("闲时看一眼", self._idle_on)) if on]
-        log(f"AI陪玩: {'+'.join(modes)}，起始每 {fmt_gap(cad.gap)}，挡内按摄像头看没看到人 "
-            f"×2/÷2 自适应、第一次变化回 {fmt_gap(cad.pivot)}（直连 GLM）")
+        log(f"AI陪玩: {'+'.join(modes)}，起始每 {fmt_gap(cad.gap)}，游戏里按说过话/没说话、"
+            f"闲时按摄像头在不在调频（挡内 ×2/÷2，第一次变化回 {fmt_gap(cad.pivot)}，直连 GLM）")
         fails = 0
         while True:
             time.sleep(5.0)
@@ -546,7 +546,15 @@ class BuddyApp:
                         self._reschedule(retry_in=120)
 
     def _patrol_once(self) -> None:
-        """游戏里巡视一轮：全屏截图 + 摄像头拍用户座位 + 战况摘要 → 排进 autochat 任务。"""
+        """游戏里巡视一轮：全屏截图 + 战况摘要 → 排进 autochat 任务。
+
+        游戏里不拍摄像头（2026-11-03：开游戏就不要摄像头，板子整场休眠省电）；
+        调频靠对话：这轮间隔里用户说过话 = 看到人（÷2），一句话没有 = 没看到（×2），
+        第一次变化照旧自动切中挡。闲时（游戏离线）的在场判断仍走转头摄像头。
+        """
+        spoke = self._user_spoke_recently
+        self._user_spoke_recently = False
+        self._observe_presence(spoke, "游戏里用户说过话" if spoke else "游戏里一轮没说话")
         img = ""
         try:
             from snip import grab_screen_b64
@@ -554,55 +562,24 @@ class BuddyApp:
             img = grab_screen_b64()
         except Exception as e:  # noqa: BLE001
             log(f"自动巡视截图失败: {e}")
-        cam = self._auto_cam_snap()
-        prompt = self._auto_game_prompt(with_presence_label=bool(cam))
+        prompt = self._auto_game_prompt()
         summary = state_summary_for(self._snapshot())
         if summary:
             prompt += f"\n\n[实时战况] {summary}"
         self.jobs.put(("autochat", {
             "text": prompt,
             "img": img,
-            "extra_imgs": [cam] if cam else [],
-            "adaptive": bool(cam),
-            "record_presence": bool(cam),
+            "record_presence": False,
         }))
 
     @staticmethod
-    def _auto_game_prompt(with_presence_label: bool) -> str:
-        prompt = (
+    def _auto_game_prompt() -> str:
+        return (
             "你是用户的游戏陪玩搭档，正看到用户的游戏画面。"
             "结合截图和实时战况，自然地说一两句口语：吐槽画面里正在发生的事、"
             "提醒危险或给一句建议；别复述数字、别列清单、别用书面语和 markdown。"
+            "输出固定两行：第一行中文字幕；第二行以「日：」开头的自然日语短句。"
         )
-        if with_presence_label:
-            prompt += (
-                "最后一张图是桌边摄像头拍到的用户座位。标签只判断用户本人，"
-                "椅背上的衣服、枕头、被子、背包或其他人形物品都不算人。"
-                "看得到明确的人体证据才写有人；没有明确人体证据写无人；图像不清则写不确定。"
-                "输出固定三行：第一行中文字幕；第二行以「日：」开头的自然日语短句；"
-                "第三行只写「人：有」「人：无」或「人：不确定」，只能依据最后一张摄像头图。"
-            )
-        else:
-            prompt += "输出固定两行：第一行中文字幕；第二行以「日：」开头的自然日语短句。"
-        return prompt
-
-    def _auto_cam_snap(self) -> str:
-        """游戏内巡视顺带拍一张用户座位（镜头不转，停哪拍哪）。
-
-        没拍到返回 ""，之后 CAM_RETRY_SEC 内不再试（板子掉线时别让每轮巡视卡十几秒；
-        工作助手页面推流占着摄像头 503 也一样跳过）。
-        """
-        url = str((self.cfg.get("idle_cam") or {}).get("url") or "")
-        if not url or time.time() < self._cam_skip_until:
-            return ""
-        from camera import snap_b64
-
-        try:
-            return snap_b64(url, None, timeout=6.0)
-        except Exception as e:  # noqa: BLE001
-            self._cam_skip_until = time.time() + CAM_RETRY_SEC
-            log(f"自动巡视摄像头没拍到（{CAM_RETRY_SEC // 60} 分钟内只截屏）: {e}")
-            return ""
 
     # ---------------- 简易机器人休眠联动 ----------------
 
@@ -687,8 +664,10 @@ class BuddyApp:
     def _user_spoke(self) -> None:
         """用户主动说话（打字/框选看图）= 看到人：统一节奏加快，并从现在起重新计时（别紧跟着插一轮）。
 
-        上次是没看到/还没判断（= 第一次「看到」）时，挡位同样自动切到中挡。
+        上次是没看到/还没判断（= 第一次「看到」）时，挡位同样自动切到中挡；
+        同时记下「说过话」，游戏里下一轮巡视以此为调频依据（不看摄像头）。
         """
+        self._user_spoke_recently = True
         if not (self._auto_chat_on or self._idle_on):
             return
         if self.cadence.is_first_change(True) and self._activity_level != "medium":
@@ -878,9 +857,9 @@ class BuddyApp:
                        record_presence: bool = True) -> None:
         """自动巡视 / 闲时看一眼：直连智谱 GLM（能看图），回复走现有字幕+语音管线。
 
-        extra_imgs 跟在 img 后一起发（游戏内巡视的摄像头照片），记录页只存 img；
-        adaptive=True（摄像头拍到了座位：游戏内巡视带座位图 / 闲时看一眼）时抽出回复里的
-        「人：有/无」喂给 self.cadence 调统一节奏。
+        extra_imgs 跟在 img 后一起发（闲时看一眼的座位照），记录页只存 img；
+        adaptive=True（闲时看一眼带座位图）时抽出回复里的「人：有/无」喂给 self.cadence
+        调统一节奏；游戏里巡视 adaptive=False，调频靠这轮间隔里用户有没有说话（_patrol_once 喂）。
         """
         try:
             self._autochat_call_inner(text, img, label, extra_imgs, adaptive, record_presence)

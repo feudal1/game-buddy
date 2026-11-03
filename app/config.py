@@ -66,7 +66,8 @@ DEFAULTS: dict[str, Any] = {
     # 和自动巡视同一条链路（直连 GLM 视觉 → 字幕+朗读 → 8797 记录页）。
     # url = ts-assistant 简易机器人板的 HTTP 地址；angle=null 表示保持镜头当前方向。
     # game_sleep = 游戏启动时让板子休眠省电（熄屏+释放摄像头+WiFi modem sleep），游戏退出时唤醒；
-    # 联动调固件 /sleep /wake（旧固件 404 = 要先更新固件）。开着时游戏里巡视不拍座位（人在游戏，标签暂停）。
+    # 联动调固件 /sleep /wake（旧固件 404 = 要先更新固件）。游戏里巡视不碰摄像头
+    # （2026-11-03 起调频靠对话），整场休眠到退出。
     "idle_cam": {"minutes": 0, "url": "http://192.168.1.50:8080", "angle": None, "speed": 5, "game_sleep": True},
     "glm_api": {
         "base_url": "https://open.bigmodel.cn/api/paas/v4",
