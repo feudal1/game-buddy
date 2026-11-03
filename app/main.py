@@ -28,7 +28,7 @@ from pathlib import Path
 import config as cfgmod
 from aiclient import (AIOnlineError, BuddyBrain, DirectGLM, split_reply,
                       split_seen_marker, state_summary_for)
-from cadence import AdaptiveCadence
+from cadence import ACTIVITY_BANDS, AdaptiveCadence
 from tts import Speaker
 from watcher import Watcher
 
@@ -279,6 +279,11 @@ class BuddyApp:
         # 统一计时：_last_look_at = 上次主动看的时刻，_next_look_at = 下次到点（间隔一变就重算）
         self._last_look_at = time.time()  # 开机先等满一个间隔再看
         self._next_look_at = self._last_look_at + self.cadence.gap
+        # 活跃度挡位（任务栏「活跃度」弹窗切，持久在 config.json buddy_activity_level）：
+        # 开机应用上次保存的挡位（给节奏加夹逼区间 + 按新间隔重算下次时间），不重复落盘
+        self._activity_level = "auto"
+        self._set_activity_level(str(self.cfg.get("buddy_activity_level") or "auto"),
+                                 persist=False)
         self._idle_busy = False  # 闲时看一眼：从拍照到AI说完这一轮
         try:
             from autoshots import set_status_provider
@@ -288,6 +293,10 @@ class BuddyApp:
             log(f"陪玩状态接口不可用: {e}")
         if self._auto_chat_on or self._idle_on:
             threading.Thread(target=self._buddy_loop, daemon=True, name="gb-buddy").start()
+        if bool((self.cfg.get("idle_cam") or {}).get("game_sleep", True)):
+            # 游戏开→板子休眠省电、游戏关→唤醒（不跟 AI陪玩开关挂钩，独立省电联动）
+            threading.Thread(target=self._robot_sleep_loop, daemon=True,
+                             name="gb-robot-sleep").start()
 
         self.root.after(80, self._poll_queue)
         hk_in = self.cfg["hotkeys"]["input"].get("key", "G")
@@ -588,6 +597,86 @@ class BuddyApp:
             log(f"自动巡视摄像头没拍到（{CAM_RETRY_SEC // 60} 分钟内只截屏）: {e}")
             return ""
 
+    # ---------------- 简易机器人休眠联动 ----------------
+
+    def _robot_base_url(self) -> str:
+        return str((self.cfg.get("idle_cam") or {}).get("url") or "").rstrip("/")
+
+    def _robot_board_asleep(self) -> bool | None:
+        """问板子现在是不是休眠中；不通/超时给 None（调用方退避重试，别当假拍）。"""
+        import urllib.request
+
+        base = self._robot_base_url()
+        if not base:
+            return None
+        try:
+            with urllib.request.urlopen(base + "/status", timeout=4) as r:
+                data = json.loads(r.read().decode("utf-8", "replace"))
+        except Exception:  # noqa: BLE001
+            return None
+        return bool(data.get("asleep")) if isinstance(data, dict) else None
+
+    def _robot_post(self, path: str) -> bool:
+        import urllib.request
+
+        base = self._robot_base_url()
+        if not base:
+            return False
+        try:
+            req = urllib.request.Request(base + path, data=b"{}", method="POST")
+            with urllib.request.urlopen(req, timeout=10) as r:
+                return 200 <= r.status < 300
+        except Exception as e:  # noqa: BLE001
+            log(f"机器人 {path} 失败: {e}")
+            return False
+
+    def _robot_ensure_awake(self) -> None:
+        """拍之前确保板子醒着（休眠中就唤醒；摄像头释放过的话首次 /snap 现建相机，多花一两秒）。"""
+        if self._robot_board_asleep() is True and self._robot_post("/wake"):
+            log("机器人已唤醒")
+            time.sleep(0.5)
+
+    def _robot_sleep_now(self) -> None:
+        if self._robot_post("/sleep"):
+            log("机器人已休眠（熄屏+关摄像头+WiFi省电）")
+
+    def _robot_sleep_loop(self) -> None:
+        """游戏开 → 简易机器人休眠省电（熄屏+释放摄像头+WiFi modem sleep），游戏关 → 唤醒。
+
+        游戏状态要连续两轮一致才动手（进程一闪而过别跟着翻）；每 20s 拿板子实际
+        状态纠偏（板子重启过/手动动过也能拉回来），推流中板子拒绝休眠（503）或
+        板子不通就 5 分钟后再试，不刷日志。旧固件没有 /sleep（404）= 需要更新固件。
+        """
+        if not self._robot_base_url():
+            log("机器人休眠联动没跑：idle_cam.url 没配")
+            return
+        log("机器人休眠联动: 游戏启动休眠 / 退出唤醒（idle_cam.game_sleep）")
+        last_desired: bool | None = None
+        desired_since = 0.0
+        retry_after = 0.0
+        while True:
+            time.sleep(20.0)
+            desired = self._game_online()
+            if desired != last_desired:
+                last_desired = desired
+                desired_since = time.time()
+                continue
+            if time.time() - desired_since < 40 or time.time() < retry_after:
+                continue
+            board = self._robot_board_asleep()
+            if board is None:
+                retry_after = time.time() + 300
+                continue
+            if board == desired:
+                continue
+            if self._robot_post("/sleep" if desired else "/wake"):
+                log("游戏{} → 机器人已{}".format(
+                    "启动" if desired else "退出",
+                    "休眠（熄屏+关摄像头+WiFi省电）" if desired else "唤醒"))
+                retry_after = time.time() + 120  # 给板子一点时间反映状态，别对着它连发
+            else:
+                retry_after = time.time() + 300
+
     def _user_spoke(self) -> None:
         """用户主动说话（打字/框选看图）= 看到人：统一节奏加快，并从现在起重新计时（别紧跟着插一轮）。"""
         if not (self._auto_chat_on or self._idle_on):
@@ -640,6 +729,34 @@ class BuddyApp:
         log(f"AI陪玩: {'开' if on else '关'}")
         self.ui.put(("notice", "AI陪玩已开启" if on else "AI陪玩已关闭（热键照常）"))
 
+    def _set_activity_level(self, level: str, persist: bool = True) -> None:
+        """活跃度挡位（8796 {"cmd":"activity","level":...} ← 任务栏「活跃度」弹窗）。
+
+        给统一节奏加夹逼区间（high=1~5 分钟 / medium=10~40 分钟 / low=1~12 小时 / auto=不限），
+        挡内仍按摄像头看到/没看到 ×2÷2 自适应；当前间隔立即夹进新挡并重算下次时间。
+        persist=True 只回写 config.json 的 buddy_activity_level 一个键（重启后保持）；
+        开机初始化 persist=False 只应用；未知挡位忽略不动。
+        """
+        level = str(level or "auto").strip().lower()
+        if level not in ("auto", *ACTIVITY_BANDS):
+            log(f"活跃度挡位忽略未知值: {level!r}")
+            return
+        self._activity_level = level
+        band = ACTIVITY_BANDS.get(level)
+        self.cadence.set_band(band)
+        self._reschedule()
+        if not persist:
+            return
+        self.cfg["buddy_activity_level"] = level
+        try:
+            cfgmod.save_key("buddy_activity_level", level)
+        except (OSError, ValueError) as e:
+            log(f"活跃度挡位没存进 config.json（本次运行仍生效）: {e}")
+        label = {"auto": "自动", "high": "高", "medium": "中", "low": "低"}[level]
+        desc = "全距自适应" if band is None else f"每 {fmt_gap(band[0])}~{fmt_gap(band[1])}"
+        log(f"活跃度挡位: {label}（{desc}）")
+        self.ui.put(("notice", f"活跃度已调到{label}挡（{desc}）"))
+
     def _idle_cam_look(self, reason: str = "auto") -> bool:
         """转头摄像头拍一张 → 排进 autochat 任务（字幕+朗读+记录页）。返回是否拍到。
 
@@ -656,6 +773,7 @@ class BuddyApp:
         self._idle_busy = True
         cfg = self.cfg.get("idle_cam") or {}
         try:
+            self._robot_ensure_awake()  # 游戏里板子休眠了：看一眼先唤醒（手动/自动都适用）
             img = snap_b64(str(cfg.get("url") or ""), cfg.get("angle"),
                            speed=int(cfg.get("speed") or 5))
         except Exception as e:  # noqa: BLE001
@@ -664,6 +782,9 @@ class BuddyApp:
             if reason == "manual":
                 self.ui.put(("notice", f"（摄像头没拍到: {str(e)[:80]}）"))
             return False
+        if reason == "manual" and self._game_online() \
+                and bool(cfg.get("game_sleep", True)):
+            self._robot_sleep_now()  # 游戏开着的手动看：拍完让它睡回去省电
         self._last_look_at = time.time()
         self._reschedule()
         if reason == "auto":
@@ -692,7 +813,7 @@ class BuddyApp:
 
         统一节奏：gap_sec = 当前多少秒主动看一次（游戏里巡视 / 闲时看一眼共用），next_at = 下次到点；
         activity 按 gap 分档给颜色（high ≤5 分钟、medium ≤40 分钟、low 更慢；off = 当前不会主动看：
-        AI陪玩关着，或当前游戏状态对应的模式没开）。
+        AI陪玩关着，或当前游戏状态对应的模式没开）；level = 当前挡位（任务栏弹窗高亮用）。
         """
         game_online = self._game_online()
         active = self._ai_buddy and (self._auto_chat_on if game_online else self._idle_on)
@@ -713,6 +834,7 @@ class BuddyApp:
             "idle_enabled": self._idle_on,
             "gap_sec": gap,
             "activity": activity,
+            "level": self._activity_level,
             "next_at": self._next_look_at if active else None,
             "last_seen": self.cadence.last_seen,
             "person_labels": autoshots.person_label_stats(),
@@ -993,6 +1115,10 @@ class BuddyApp:
                 # 任务栏「AI陪玩」按钮：{"cmd":"ai_buddy","on":true/false}，不带 on = 反转
                 on = msg.get("on")
                 self._set_ai_buddy(not self._ai_buddy if on is None else bool(on))
+                continue
+            if cmd == "activity":
+                # 任务栏「活跃度」弹窗：{"cmd":"activity","level":"auto|high|medium|low"}
+                self._set_activity_level(str(msg.get("level", "")))
                 continue
             if text:
                 self.ui.put(("text", text))
