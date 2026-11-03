@@ -280,9 +280,10 @@ class BuddyApp:
         self._last_look_at = time.time()  # 开机先等满一个间隔再看
         self._next_look_at = self._last_look_at + self.cadence.gap
         # 活跃度挡位（任务栏「活跃度」弹窗切，持久在 config.json buddy_activity_level）：
-        # 开机应用上次保存的挡位（给节奏加夹逼区间 + 按新间隔重算下次时间），不重复落盘
-        self._activity_level = "auto"
-        self._set_activity_level(str(self.cfg.get("buddy_activity_level") or "auto"),
+        # 开机应用上次保存的挡位（给节奏加夹逼区间 + 按新间隔重算下次时间），不重复落盘；
+        # 旧配置里的 "auto"（全距自动挡，已移除）按中挡处理
+        self._activity_level = "medium"
+        self._set_activity_level(str(self.cfg.get("buddy_activity_level") or "medium"),
                                  persist=False)
         self._idle_busy = False  # 闲时看一眼：从拍照到AI说完这一轮
         try:
@@ -492,7 +493,13 @@ class BuddyApp:
             self._next_look_at = self._last_look_at + self.cadence.gap
 
     def _observe_presence(self, seen: bool | None, why: str) -> None:
-        """喂一轮「摄像头看没看到人」给统一节奏（None = 不确定/没拍到，不调），并重算下次时间。"""
+        """喂一轮「摄像头看没看到人」给统一节奏（None = 不确定/没拍到，不调），并重算下次时间。
+
+        摄像头第一次看到人 / 第一次没看到人（含开机首次判断）→ 挡位自动切到中挡
+        （2026-11-03 定稿：不再有全距自动挡），先切挡再 observe 让间隔正好回到 20 分钟。
+        """
+        if self.cadence.is_first_change(seen) and self._activity_level != "medium":
+            self._set_activity_level("medium")
         old = self.cadence.gap
         new = self.cadence.observe(seen)
         if seen is not None:
@@ -502,14 +509,14 @@ class BuddyApp:
     def _buddy_loop(self) -> None:
         """AI陪玩主动看一眼的统一循环：到点后游戏在线 → 游戏里巡视（全屏截图 + 摄像头拍座位 + 战况），
         游戏离线 → 闲时看一眼（转头摄像头）。两种模式共用 self.cadence 一条间隔，
-        按摄像头看没看到人 ×2/÷2 自适应（最快 1 分钟、最慢 12 小时、第一次变化回 20 分钟）。
+        挡内按摄像头看没看到人 ×2/÷2 自适应，第一次看到/没看到人自动切到中挡。
 
         标签只使用视觉模型明确的「人：有/无」行；不要从台词里是否提衣服/椅子推断。
         """
         cad = self.cadence
         modes = [m for m, on in (("游戏里巡视", self._auto_chat_on), ("闲时看一眼", self._idle_on)) if on]
-        log(f"AI陪玩: {'+'.join(modes)}，起始每 {fmt_gap(cad.gap)}，按摄像头看没看到人在 "
-            f"{fmt_gap(cad.min_gap)}~{fmt_gap(cad.max_gap)} 间 ×2/÷2 自适应（直连 GLM）")
+        log(f"AI陪玩: {'+'.join(modes)}，起始每 {fmt_gap(cad.gap)}，挡内按摄像头看没看到人 "
+            f"×2/÷2 自适应、第一次变化回 {fmt_gap(cad.pivot)}（直连 GLM）")
         fails = 0
         while True:
             time.sleep(5.0)
@@ -678,9 +685,14 @@ class BuddyApp:
                 retry_after = time.time() + 300
 
     def _user_spoke(self) -> None:
-        """用户主动说话（打字/框选看图）= 看到人：统一节奏加快，并从现在起重新计时（别紧跟着插一轮）。"""
+        """用户主动说话（打字/框选看图）= 看到人：统一节奏加快，并从现在起重新计时（别紧跟着插一轮）。
+
+        上次是没看到/还没判断（= 第一次「看到」）时，挡位同样自动切到中挡。
+        """
         if not (self._auto_chat_on or self._idle_on):
             return
+        if self.cadence.is_first_change(True) and self._activity_level != "medium":
+            self._set_activity_level("medium")
         old = self.cadence.gap
         new = self.cadence.user_spoke()
         self._last_look_at = time.time()
@@ -732,17 +744,20 @@ class BuddyApp:
     def _set_activity_level(self, level: str, persist: bool = True) -> None:
         """活跃度挡位（8796 {"cmd":"activity","level":...} ← 任务栏「活跃度」弹窗）。
 
-        给统一节奏加夹逼区间（high=1~5 分钟 / medium=10~40 分钟 / low=1~12 小时 / auto=不限），
-        挡内仍按摄像头看到/没看到 ×2÷2 自适应；当前间隔立即夹进新挡并重算下次时间。
+        高=1~5 分钟 / 中=10~40 分钟 / 低=1~12 小时，挡内仍按摄像头看到/没看到 ×2÷2 自适应，
+        当前间隔立即夹进新挡并重算下次时间。摄像头第一次看到/没看到人时（_observe_presence /
+        _user_spoke）挡位自动切到中挡；2026-11-03 全距「自动」挡已移除，旧值 "auto" 按中挡处理。
         persist=True 只回写 config.json 的 buddy_activity_level 一个键（重启后保持）；
         开机初始化 persist=False 只应用；未知挡位忽略不动。
         """
-        level = str(level or "auto").strip().lower()
-        if level not in ("auto", *ACTIVITY_BANDS):
+        level = str(level or "medium").strip().lower()
+        if level == "auto":  # 旧版全距自动挡已移除：按中挡处理
+            level = "medium"
+        if level not in ACTIVITY_BANDS:
             log(f"活跃度挡位忽略未知值: {level!r}")
             return
         self._activity_level = level
-        band = ACTIVITY_BANDS.get(level)
+        band = ACTIVITY_BANDS[level]
         self.cadence.set_band(band)
         self._reschedule()
         if not persist:
@@ -752,8 +767,8 @@ class BuddyApp:
             cfgmod.save_key("buddy_activity_level", level)
         except (OSError, ValueError) as e:
             log(f"活跃度挡位没存进 config.json（本次运行仍生效）: {e}")
-        label = {"auto": "自动", "high": "高", "medium": "中", "low": "低"}[level]
-        desc = "全距自适应" if band is None else f"每 {fmt_gap(band[0])}~{fmt_gap(band[1])}"
+        label = {"high": "高", "medium": "中", "low": "低"}[level]
+        desc = f"每 {fmt_gap(band[0])}~{fmt_gap(band[1])}"
         log(f"活跃度挡位: {label}（{desc}）")
         self.ui.put(("notice", f"活跃度已调到{label}挡（{desc}）"))
 
@@ -813,7 +828,8 @@ class BuddyApp:
 
         统一节奏：gap_sec = 当前多少秒主动看一次（游戏里巡视 / 闲时看一眼共用），next_at = 下次到点；
         activity 按 gap 分档给颜色（high ≤5 分钟、medium ≤40 分钟、low 更慢；off = 当前不会主动看：
-        AI陪玩关着，或当前游戏状态对应的模式没开）；level = 当前挡位（任务栏弹窗高亮用）。
+        AI陪玩关着，或当前游戏状态对应的模式没开）；level = 当前挡位（高/中/低，全距自动挡已移除；
+        摄像头第一次看到/没看到人会自动切到中挡；任务栏弹窗高亮用）。
         """
         game_online = self._game_online()
         active = self._ai_buddy and (self._auto_chat_on if game_online else self._idle_on)
@@ -1117,7 +1133,7 @@ class BuddyApp:
                 self._set_ai_buddy(not self._ai_buddy if on is None else bool(on))
                 continue
             if cmd == "activity":
-                # 任务栏「活跃度」弹窗：{"cmd":"activity","level":"auto|high|medium|low"}
+                # 任务栏「活跃度」弹窗：{"cmd":"activity","level":"high|medium|low"}（旧 auto 按中挡）
                 self._set_activity_level(str(msg.get("level", "")))
                 continue
             if text:

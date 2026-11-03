@@ -357,6 +357,49 @@ def main() -> None:
         assert AdaptiveCadence(start=99999).gap == 43200, "起始值也要夹到最慢 12 小时"
         small = AdaptiveCadence(start=300, min_gap=60, max_gap=600, pivot=1200)
         assert small.pivot == 600, "pivot 超出范围时夹进 [min, max]"
+        fc = AdaptiveCadence(start=1200)
+        assert fc.is_first_change(True) and fc.is_first_change(False), "开机首次判断算「第一次」变化"
+        assert not fc.is_first_change(None), "没拍到/不确定不算变化"
+        fc.observe(True)
+        assert not fc.is_first_change(True) and fc.is_first_change(False), "只有看到↔没看到翻转才算「第一次」"
+
+        # 3.12b-2) 活跃度挡位（任务栏「活跃度」弹窗）：set_band 把间隔夹进挡位区间内自适应，
+        #          挡位边界与任务栏配色分档（≤300 high / ≤2400 medium）对齐；
+        #          2026-11-03 全距「自动」挡已移除（main 在第一次变化时自动切中挡），
+        #          set_band(None) 仅作纯计算能力保留
+        from cadence import ACTIVITY_BANDS
+
+        assert ACTIVITY_BANDS["high"] == (60, 300), "高挡 1~5 分钟"
+        assert ACTIVITY_BANDS["medium"] == (600, 2400), "中挡 10~40 分钟"
+        assert ACTIVITY_BANDS["low"] == (3600, 43200), "低挡 1~12 小时"
+        hi = AdaptiveCadence(start=1200)
+        hi.set_band(ACTIVITY_BANDS["high"])
+        assert hi.gap == 300, "切到高挡：当前间隔立即夹进挡内"
+        assert hi.observe(False) == 300, "第一次判断回 pivot，夹在挡内"
+        assert hi.observe(False) == 300, "挡内没看到：×2 但不出挡"
+        assert hi.observe(True) == 300, "刚变看到：回 pivot，仍夹在挡内"
+        assert hi.observe(True) == 150, "挡内连续看到：÷2"
+        assert hi.observe(True) == 75
+        assert hi.observe(True) == 60, "÷2 夹到挡底（=全距最快 1 分钟）"
+        hi.set_band(None)
+        assert hi.gap == 60 and hi._band is None, "不限挡（纯计算能力，main 已不用）：区间清掉，当前间隔不动"
+        assert hi.observe(False) == 1200, "不限挡：第一次变化回 pivot"
+        lo = AdaptiveCadence(start=1200)
+        lo.set_band(ACTIVITY_BANDS["low"])
+        assert lo.gap == 3600, "切到低挡：夹到 1 小时起步"
+        assert lo.observe(False) == 3600, "第一次判断回 pivot，夹在挡底"
+        assert lo.observe(False) == 7200, "低挡内没看到：继续放慢"
+        assert lo.observe(False) == 14400
+        for _ in range(20):
+            lo.observe(False)
+        assert lo.gap == 43200, "低挡上限 = 全距上限 12 小时"
+        assert lo.observe(True) == 3600, "低挡内看到人：回 pivot 后夹到挡底，不出挡"
+        mid = AdaptiveCadence(start=60)
+        mid.set_band(ACTIVITY_BANDS["medium"])
+        assert mid.gap == 600, "切到中挡：60 秒夹到 10 分钟起步"
+        narrow = AdaptiveCadence(start=1200, min_gap=3600, max_gap=7200)
+        narrow.set_band(ACTIVITY_BANDS["high"])
+        assert narrow.gap == 3600, "配置全距和挡位不相交：区间收敛成单点，不出 lo>hi"
 
         # 3.12c) 巡视回复第三行「人：有/无/不确定」：抽出来不进字幕，且不从台词衣服描述推标签
         from aiclient import split_seen_marker
@@ -376,6 +419,8 @@ def main() -> None:
         defaults = _load_cfg()
         assert defaults["ai_buddy"] in (True, False), "配置应含 ai_buddy 开关"
         assert {"min_gap_sec", "max_gap_sec", "pivot_sec"} <= set(defaults["buddy_cadence"])
+        assert _cfgmod.DEFAULTS["buddy_activity_level"] == "medium", \
+            "挡位默认中挡（全距自动挡已移除；config.load 是默认+本机 config.json 合并值，别在这断言具体挡位）"
         assert "auto_chat_adaptive" not in defaults, "旧的 auto_chat_adaptive 已并入 buddy_cadence"
         real_cfg_path = _cfgmod.CONFIG_PATH
         try:

@@ -56,9 +56,11 @@ DEFAULTS: dict[str, Any] = {
         "pivot_sec": 1200,
     },
     # 活跃度挡位（任务栏「活跃度」弹窗切换，8796 {"cmd":"activity","level":...}）：
-    # auto = 全距自适应；high = 夹 1~5 分钟；medium = 夹 10~40 分钟；low = 夹 1~12 小时。
-    # 挡位只限制自适应范围，摄像头看到/没看到的 ×2÷2 照走（app/cadence.py ACTIVITY_BANDS）
-    "buddy_activity_level": "auto",
+    # high = 夹 1~5 分钟；medium = 夹 10~40 分钟；low = 夹 1~12 小时。
+    # 挡位只限制自适应范围，摄像头看到/没看到的 ×2÷2 照走（app/cadence.py ACTIVITY_BANDS）。
+    # 2026-11-03 全距「自动」挡已移除（旧值 "auto" 按中挡处理）：摄像头第一次看到/没看到人
+    # 会自动把挡位切到中挡（main._observe_presence / _user_spoke）
+    "buddy_activity_level": "medium",
     # 闲时看一眼：游戏离线时用转头摄像头拍一张，看看用户在干嘛 + 主动说一句（0=关，>0=开；
     # 数值不再表示周期，周期同样由 buddy_cadence 统一自适应）。
     # 和自动巡视同一条链路（直连 GLM 视觉 → 字幕+朗读 → 8797 记录页）。
