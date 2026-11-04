@@ -477,6 +477,26 @@ class BuddyApp:
         self.jobs.put(("manual", text))
         self._user_spoke()
 
+    def _capture_now(self) -> None:
+        if self._snipping:
+            return
+        self._snipping = True
+        self.hide_subtitle()
+        self._hide_input()
+        self.root.after(120, self._send_screen)
+
+    def _send_screen(self) -> None:
+        try:
+            from snip import grab_screen_b64
+            b64 = grab_screen_b64()
+            self.jobs.put(("snip", {"img": b64, "text": ""}))
+            self._user_spoke()
+        except Exception as e:
+            log(f"Screenshot failed: {e}")
+            self.show_subtitle("Screenshot failed", 5)
+        finally:
+            self._snipping = False
+
     def _start_snip(self) -> None:
         if self._snipping:
             return
@@ -1190,7 +1210,10 @@ class BuddyApp:
                     self._apply_hotkey_map(payload)
                 elif kind == "hotkey":
                     # G/X 统一成「看图」流程：框选截图→GLM 视觉→字幕+语音
-                    self._start_snip()
+                    if payload == 3:  # F10 captures directly without an overlay.
+                        self._capture_now()
+                    else:
+                        self._start_snip()
         except queue.Empty:
             pass
         self.root.after(80, self._poll_queue)
