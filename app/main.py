@@ -333,7 +333,7 @@ class BuddyApp:
         hk_in = self.cfg["hotkeys"]["input"].get("key", "G")
         hk_sn = self.cfg["hotkeys"]["snip"].get("key", "X")
         self.show_subtitle(
-            opening_text or f"陪玩字幕已启动 · Ctrl+Alt+{hk_in} 直接截图看图（F10 同样直接截图）", 8
+            opening_text or f"陪玩字幕已启动 · Ctrl+Alt+{hk_in} 自动截图并输入（F10 同样可用）", 8
         )
 
     # ---------------- 字幕窗 ----------------
@@ -493,8 +493,8 @@ class BuddyApp:
         try:
             from snip import grab_screen_b64
             b64 = grab_screen_b64()
-            self.jobs.put(("snip", {"img": b64, "text": ""}))
-            self._user_spoke()
+            self._snip_pending = b64
+            self._show_input(snip_mode=True)
         except Exception as e:
             log(f"Screenshot failed: {e}")
             self.show_subtitle("Screenshot failed", 5)
