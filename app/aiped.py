@@ -48,6 +48,7 @@ _next_auto_at = 0.0
 _sub_ids = itertools.count(1_000_000)  # 与 main._sub_seq 错开，字幕 id 全局唯一
 _last_state_at = float('-inf')
 _bridge_source = "fivem"
+_bridge_source_at = 0.0  # 上次心跳的 monotonic 时刻，用于判断来源是否还新鲜
 _manual_texts: list[tuple[str, str | None]] = []
 
 
@@ -69,6 +70,14 @@ def wake_status() -> dict | None:
         return {"next_at": time.time() + max(0, due - now),
                 "gap_sec": round(max(0, _next_auto_at - _last_llm)),
                 "busy": _dialogue_lock.locked(), "source": _bridge_source}
+
+
+def current_source(max_age: float = 30.0) -> str | None:
+    """当前游戏桥来源（gta5-story/fivem/…）；心跳停了 max_age 秒视为已退出。"""
+    with _lock:
+        if time.monotonic() - _bridge_source_at > max_age:
+            return None
+        return _bridge_source or None
 
 
 def extract_commands(reply: str) -> tuple[str, list]:
@@ -160,16 +169,18 @@ def handle_state(buddy, state: dict) -> dict:
 
 def _handle_state_locked(buddy, state: dict) -> dict:
     """一轮 aiped 对话：节流判定 → BuddyBrain → 抽指令 → 字幕+朗读 → 回包。"""
-    global _last_llm, _last_state_at, _next_auto_at, _bridge_source
+    global _last_llm, _last_state_at, _next_auto_at, _bridge_source, _bridge_source_at
     with _lock:
         _last_state_at = time.monotonic()
         _bridge_source = (state.get("context") or {}).get("source", "fivem")
+        _bridge_source_at = _last_state_at
+        source = _bridge_source
         pending = list(_manual_texts)
         _manual_texts.clear()
     # Record native F9 messages; hotkey messages were recorded by the input window.
     for event in state.get("events") or []:
         if isinstance(event, dict) and event.get("type") == "user_text":
-            buddy.ui.put(("chat_user", str(event.get("text") or "")))
+            buddy.ui.put(("chat_user", {"text": str(event.get("text") or ""), "source": source}))
     if pending:
         state = {**state, "events": list(state.get("events") or []) + [
             {"type": "user_text", "text": text} for text, _ in pending
@@ -212,7 +223,8 @@ def _handle_state_locked(buddy, state: dict) -> dict:
     if not zh:
         return {"say": "", "commands": commands}
     sub_id = next(_sub_ids)
-    buddy.ui.put(("text", {"text": zh, "sub_id": sub_id, "wait_voice": bool(ja)}))
+    buddy.ui.put(("text", {"text": zh, "sub_id": sub_id, "wait_voice": bool(ja),
+                           "source": source}))
     if ja:
         buddy.speak_q.put((sub_id, ja))
     _log(f"aiped: {zh}  动作={commands or '无'} 下次等待={wait}s")

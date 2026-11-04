@@ -470,7 +470,8 @@ class BuddyApp:
         self.entry.focus_force()
 
     def _append_chat_history(self, role: str, text: str, *,
-                             stamp: str | None = None, persist: bool = True) -> None:
+                             stamp: str | None = None, persist: bool = True,
+                             source: str | None = None) -> None:
         """Only called on the Tk thread; transcript survives model context resets."""
         if not text:
             return
@@ -481,9 +482,11 @@ class BuddyApp:
         self.chat_history.see("end")
         if persist:
             try:
+                item = {"time": stamp, "role": role, "text": text}
+                if source:
+                    item["source"] = source  # gta5-story/fivem/…，网页端按此过滤
                 with self._chat_history_path.open("a", encoding="utf-8") as stream:
-                    stream.write(json.dumps({"time": stamp, "role": role, "text": text},
-                                            ensure_ascii=False) + "\n")
+                    stream.write(json.dumps(item, ensure_ascii=False) + "\n")
             except OSError as exc:
                 log(f"对话历史保存失败: {exc}")
 
@@ -509,7 +512,13 @@ class BuddyApp:
             self.root.after(120, lambda: self._send_long_input(text))
             return
         self.entry_var.set("")
-        self._append_chat_history("我", ("（截图）" if self._snip_pending else "") + text)
+        try:  # 输入窗发话时若游戏桥还在心跳，带上来源（GTA 传承版的文字就走这里）
+            from aiped import current_source
+            src = current_source()
+        except Exception:  # noqa: BLE001
+            src = None
+        self._append_chat_history("我", ("（截图）" if self._snip_pending else "") + text,
+                                  source=src)
 
         if self._snip_pending:
             img, self._snip_pending = self._snip_pending, None
@@ -1257,7 +1266,8 @@ class BuddyApp:
                 kind, payload = self.ui.get_nowait()
                 if kind == "text":
                     info = payload if isinstance(payload, dict) else {"text": str(payload)}
-                    self._append_chat_history("AI", info.get("text", ""))
+                    self._append_chat_history("AI", info.get("text", ""),
+                                              source=info.get("source"))
                     self.show_subtitle(
                         info.get("text", ""),
                         seconds=info.get("seconds"),
@@ -1265,7 +1275,11 @@ class BuddyApp:
                         wait_voice=bool(info.get("wait_voice")),
                     )
                 elif kind == "chat_user":
-                    self._append_chat_history("我", payload)
+                    if isinstance(payload, dict):
+                        self._append_chat_history("我", str(payload.get("text") or ""),
+                                                  source=payload.get("source"))
+                    else:
+                        self._append_chat_history("我", payload)
                 elif kind == "notice":
                     self.show_subtitle(payload)
                 elif kind == "sub_hide":

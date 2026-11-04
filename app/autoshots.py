@@ -4,6 +4,7 @@
 页面：http://127.0.0.1:8797/ （暗色卡片流，30 秒自动刷新）
 接口：GET /api/entries（JSON）· GET /img/<文件名>（JPEG）
       GET /api/idle-cam（闲时看一眼倒计时状态，main 注入 provider；给任务栏显示用）
+      GET /api/chat-history?source=&limit=（对话正本 chat_history.jsonl，给工作助手网页用）
 """
 from __future__ import annotations
 
@@ -14,9 +15,11 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Callable
+from urllib.parse import parse_qs
 
 DIR = Path(__file__).with_name("autoshots")
 HISTORY = DIR / "history.json"
+CHAT_LOG = Path(__file__).with_name("chat_history.jsonl")
 KEEP = 500  # 页面/图像与GLM标签共用保留上限；训练集目标 200 有人 + 200 无人，留少量不确定余量
 _lock = threading.Lock()
 _status_provider: Callable[[], dict] | None = None
@@ -96,6 +99,26 @@ def record(img_b64: str, zh: str, ja: str, game: str, state: str,
 def history() -> list[dict]:
     with _lock:
         return _load()
+
+
+def chat_history(source: str | None = None, limit: int = 300) -> list[dict]:
+    """读 main 落盘的对话正本；按 source 过滤（缺 source 字段的旧行不匹配），取最新 limit 条。"""
+    try:
+        lines = CHAT_LOG.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+    rows = []
+    for line in lines:
+        try:
+            item = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(item, dict) or not item.get("text"):
+            continue
+        if source and item.get("source") != source:
+            continue
+        rows.append(item)
+    return rows[-limit:] if limit > 0 and len(rows) > limit else rows
 
 
 def person_label_stats() -> dict:
@@ -198,12 +221,22 @@ load(); labelInfo(); setInterval(load, 30000); setInterval(labelInfo, 30000);
 def _make_handler():
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):  # noqa: N802
-            path = self.path.split("?", 1)[0]
+            path, _, query = self.path.partition("?")
             try:
                 if path in ("/", "/index.html"):
                     self._reply(200, "text/html; charset=utf-8", PAGE.encode("utf-8"))
                 elif path == "/api/entries":
                     body = json.dumps(history(), ensure_ascii=False).encode("utf-8")
+                    self._reply(200, "application/json; charset=utf-8", body)
+                elif path == "/api/chat-history":
+                    params = parse_qs(query)
+                    src = (params.get("source") or [None])[0]
+                    try:
+                        lim = int((params.get("limit") or ["300"])[0])
+                    except ValueError:
+                        lim = 300
+                    body = json.dumps(chat_history(src, lim),
+                                      ensure_ascii=False).encode("utf-8")
                     self._reply(200, "application/json; charset=utf-8", body)
                 elif path == "/api/person-labels":
                     body = json.dumps(person_label_stats(), ensure_ascii=False).encode("utf-8")
