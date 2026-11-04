@@ -50,6 +50,17 @@ def queue_manual_text(text: str) -> bool:
         return True
 
 
+def wake_status() -> dict | None:
+    with _lock:
+        now = time.monotonic()
+        if now - _last_state_at > 10:
+            return None
+        due = _next_auto_at or now
+        return {"next_at": time.time() + max(0, due - now),
+                "gap_sec": round(max(0, _next_auto_at - _last_llm)),
+                "busy": _dialogue_lock.locked()}
+
+
 def extract_commands(reply: str) -> tuple[str, list]:
     """抽出「动：[...]」指令行 → (剩余回复, commands)；坏 JSON 静默丢弃。"""
     kept: list[str] = []
@@ -139,6 +150,10 @@ def _handle_state_locked(buddy, state: dict) -> dict:
             {"type": "user_text", "text": text} for text in pending
         ]}
     user_text, need = build_user_text(state)
+    has_user = any(isinstance(e, dict) and e.get("type") == "user_text"
+                   for e in state.get("events", []))
+    if not getattr(buddy, "_ai_buddy", True) and not has_user:
+        need = False
     if not need:
         return {"say": "", "commands": []}
     try:

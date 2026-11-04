@@ -657,6 +657,8 @@ def main() -> None:
         assert resp["say"] == "收到啦，跟着你", resp
         assert resp["commands"] == [{"action": "follow"}], resp
         assert 599 < _aiped._next_auto_at - time.monotonic() <= 600
+        wake = _aiped.wake_status()
+        assert wake and abs(wake["next_at"] - time.time() - 600) < 2, wake
         sub = fb.ui.get_nowait()
         assert sub[0] == "text" and sub[1]["text"] == "收到啦，跟着你", sub
         assert fb.speak_q.get_nowait() == (sub[1]["sub_id"], "ついていく")
@@ -672,6 +674,11 @@ def main() -> None:
         assert "enter_vehicle" in fb.brain.last_text
         _aiped_post(b'{"events": []}')
         assert fb.brain.calls == 2  # queued input consumed exactly once
+        fb._ai_buddy = False
+        _aiped._next_auto_at = time.monotonic() - 1
+        _aiped_post(b'{"events": []}')
+        assert fb.brain.calls == 2  # global switch also gates FiveM autonomous speech
+        fb._ai_buddy = True
         _aiped._last_state_at = time.monotonic() - 11
         assert not _aiped.queue_manual_text("普通陪聊")
         try:

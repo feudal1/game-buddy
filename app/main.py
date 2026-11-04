@@ -523,6 +523,9 @@ class BuddyApp:
             now = time.time()
             if not self._ai_buddy or self._idle_busy:
                 continue  # AI陪玩关了 / 上一眼还没看完
+            from aiped import wake_status
+            if wake_status() is not None:
+                continue  # FiveM 的下一次发言由人物回复调度，避免旧巡视重复开口
             if now < self._next_look_at:
                 continue
             if self._game_online():
@@ -811,6 +814,21 @@ class BuddyApp:
         摄像头第一次看到/没看到人会自动切到中挡；任务栏弹窗高亮用）。
         """
         game_online = self._game_online()
+        from aiped import wake_status
+
+        ped_status = wake_status()
+        if ped_status is not None:
+            gap = ped_status["gap_sec"]
+            return {
+                "ai_buddy": self._ai_buddy, "game_online": True,
+                "busy": ped_status["busy"], "patrol_enabled": True,
+                "idle_enabled": self._idle_on, "gap_sec": gap,
+                "activity": ("off" if not self._ai_buddy else
+                             "high" if gap <= 300 else "medium" if gap <= 2400 else "low"),
+                "level": self._activity_level,
+                "next_at": ped_status["next_at"] if self._ai_buddy else None,
+                "wake_source": "fivem",
+            }
         active = self._ai_buddy and (self._auto_chat_on if game_online else self._idle_on)
         gap = round(self.cadence.gap)
         if not active:
