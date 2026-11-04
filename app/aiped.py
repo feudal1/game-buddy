@@ -38,13 +38,14 @@ _last_llm = 0.0
 _next_auto_at = 0.0
 _sub_ids = itertools.count(1_000_000)  # 与 main._sub_seq 错开，字幕 id 全局唯一
 _last_state_at = float('-inf')
+_bridge_source = "fivem"
 _manual_texts: list[str] = []
 
 
 def queue_manual_text(text: str) -> bool:
     """全局输入窗的文字随下一次人物心跳处理，动作随原 HTTP 回包回到游戏。"""
     with _lock:
-        if time.monotonic() - _last_state_at > 10:
+        if time.monotonic() - _last_state_at > 10 and not _dialogue_lock.locked():
             return False
         _manual_texts.append(text)
         return True
@@ -53,12 +54,12 @@ def queue_manual_text(text: str) -> bool:
 def wake_status() -> dict | None:
     with _lock:
         now = time.monotonic()
-        if now - _last_state_at > 10:
+        if now - _last_state_at > 10 and not _dialogue_lock.locked():
             return None
         due = _next_auto_at or now
         return {"next_at": time.time() + max(0, due - now),
                 "gap_sec": round(max(0, _next_auto_at - _last_llm)),
-                "busy": _dialogue_lock.locked()}
+                "busy": _dialogue_lock.locked(), "source": _bridge_source}
 
 
 def extract_commands(reply: str) -> tuple[str, list]:
@@ -146,9 +147,10 @@ def handle_state(buddy, state: dict) -> dict:
 
 def _handle_state_locked(buddy, state: dict) -> dict:
     """一轮 aiped 对话：节流判定 → BuddyBrain → 抽指令 → 字幕+朗读 → 回包。"""
-    global _last_llm, _last_state_at, _next_auto_at
+    global _last_llm, _last_state_at, _next_auto_at, _bridge_source
     with _lock:
         _last_state_at = time.monotonic()
+        _bridge_source = (state.get("context") or {}).get("source", "fivem")
         pending = list(_manual_texts)
         _manual_texts.clear()
     if pending:

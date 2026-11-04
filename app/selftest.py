@@ -655,6 +655,7 @@ def main() -> None:
         _aiped._last_llm = 0.0
         resp = _aiped_post(json.dumps(
             {"you": {"health": 100},
+             "context": {"source": "gta5-story"},
              "events": [{"type": "user_text", "text": "跟我走"}]},
             ensure_ascii=False).encode("utf-8"))
         assert resp["say"] == "收到啦，跟着你", resp
@@ -663,6 +664,7 @@ def main() -> None:
         assert 599 < _aiped._next_auto_at - time.monotonic() <= 600
         wake = _aiped.wake_status()
         assert wake and abs(wake["next_at"] - time.time() - 600) < 2, wake
+        assert wake["source"] == "gta5-story", wake
         sub = fb.ui.get_nowait()
         assert sub[0] == "text" and sub[1]["text"] == "收到啦，跟着你", sub
         assert fb.speak_q.get_nowait() == (sub[1]["sub_id"], "ついていく")
@@ -694,6 +696,10 @@ def main() -> None:
         fb._ai_buddy = True
         _aiped._last_state_at = time.monotonic() - 11
         assert not _aiped.queue_manual_text("普通陪聊")
+        with _aiped._dialogue_lock:
+            assert _aiped.queue_manual_text("AI思考期间仍交给人物")
+            assert _aiped.wake_status()["busy"]
+        _aiped._manual_texts.clear()
         try:
             _aiped_post("{坏的".encode("utf-8"))
             raise AssertionError("坏 JSON 应 400")

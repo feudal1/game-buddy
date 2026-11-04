@@ -827,7 +827,7 @@ class BuddyApp:
                              "high" if gap <= 300 else "medium" if gap <= 2400 else "low"),
                 "level": self._activity_level,
                 "next_at": ped_status["next_at"] if self._ai_buddy else None,
-                "wake_source": "fivem",
+                "wake_source": ped_status["source"],
             }
         active = self._ai_buddy and (self._auto_chat_on if game_online else self._idle_on)
         gap = round(self.cadence.gap)
