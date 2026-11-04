@@ -144,6 +144,10 @@ def build_user_text(state: dict) -> tuple[str, bool]:
     compact = {k: state.get(k) for k in ("you", "ped", "context") if state.get(k)}
     lines.append("[当前局势] " + json.dumps(compact, ensure_ascii=False))
     lines.append(COMMAND_DOC)
+    if (state.get("context") or {}).get("source") == "gta5-story":
+        lines.append('故事模式还支持 recall（召回自己的游戏人物到玩家身边，缺失时重新生成）。'
+                     '玩家说你掉了、过来、把自己拉出来，或你需要脱困时，可输出动：[{"action":"recall"}]。'
+                     '任务中只恢复跟随，不传送；动作执行后以随后状态为准，不要提前声称召回成功。')
     return "\n".join(lines), need
 
 
