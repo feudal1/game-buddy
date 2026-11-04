@@ -15,13 +15,16 @@ import json
 import re
 import threading
 import time
+from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from aiclient import AIOnlineError, split_reply
 
 AUTO_TICK_SEC = 180      # 无事件时多久自主说一句（2026-11-04 由 45s 调大：说话太频繁）
 DAMAGE_COOLDOWN_SEC = 8  # 受伤类事件的限频
-STORY_OBSERVE_SEC = 300
+STORY_OCR_INTERVAL_SEC = 10
+STORY_FLOW_MAX_LINES = 48
+STORY_FLOW_MAX_AGE_SEC = 900
 
 COMMAND_DOC = (
     "如需在游戏里做动作，在回复最后追加一行「动：」，内容是 JSON 数组，"
@@ -54,7 +57,9 @@ _sub_ids = itertools.count(1_000_000)  # 与 main._sub_seq 错开，字幕 id �
 _last_state_at = float('-inf')
 _bridge_source = "fivem"
 _bridge_source_at = 0.0  # 上次心跳的 monotonic 时刻，用于判断来源是否还新鲜
-_last_story_observe_at = 0.0
+_story_flow: deque[tuple[float, str]] = deque(maxlen=STORY_FLOW_MAX_LINES)
+_story_last_text = ""
+_story_worker_started = False
 _manual_texts: list[tuple[str, str | None]] = []
 
 
@@ -126,6 +131,39 @@ def capture_game_screen() -> str:
     return grab_screen_b64()
 
 
+def _record_story_text(text: str) -> None:
+    global _story_last_text
+    cleaned = " ".join((text or "").strip().split())[:500]
+    if not cleaned or cleaned.upper() == "NONE":
+        return
+    now = time.monotonic()
+    with _lock:
+        while _story_flow and now - _story_flow[0][0] > STORY_FLOW_MAX_AGE_SEC:
+            _story_flow.popleft()
+        if cleaned == _story_last_text or any(
+                old == cleaned for _, old in list(_story_flow)[-8:]):
+            return
+        _story_flow.append((now, cleaned))
+        _story_last_text = cleaned
+
+
+def _story_ocr_loop(buddy) -> None:
+    while True:
+        time.sleep(STORY_OCR_INTERVAL_SEC)
+        with _lock:
+            active = (_bridge_source == "gta5-story" and
+                      time.monotonic() - _bridge_source_at <= 15)
+            busy = _dialogue_lock.locked()
+        if not active or busy or not callable(getattr(buddy.brain, "inspect_game_text", None)):
+            continue
+        try:
+            image = capture_game_screen()
+            text = buddy.brain.inspect_game_text(image) if image else ""
+            _record_story_text(text)
+        except Exception as e:
+            _log(f"GTA5 字幕 OCR 失败: {e}")
+
+
 def build_user_text(state: dict) -> tuple[str, bool]:
     """组本轮 user 消息；返回 (user_text, 是否触发对话)。带节流判定。"""
     global _last_llm
@@ -136,16 +174,11 @@ def build_user_text(state: dict) -> tuple[str, bool]:
         has_damage = any(e.get("type") in ("damage", "ped_down") for e in events)
         auto_due = _next_auto_at if _next_auto_at else _last_llm + AUTO_TICK_SEC
         context = state.get("context") or {}
-        story_due = (
-            context.get("source") == "gta5-story"
-            and not context.get("cutscene")
-            and now - _last_story_observe_at >= STORY_OBSERVE_SEC
-        )
+        cutscene = context.get("source") == "gta5-story" and context.get("cutscene")
         need = (
             has_user
-            or (has_damage and now - _last_llm >= DAMAGE_COOLDOWN_SEC)
-            or (not has_user and not has_damage and now >= auto_due)
-            or (story_due and now >= _next_auto_at)
+            or (not cutscene and has_damage and now - _last_llm >= DAMAGE_COOLDOWN_SEC)
+            or (not cutscene and not has_user and not has_damage and now >= auto_due)
         )
     lines: list[str] = []
     if has_user:
@@ -171,6 +204,11 @@ def build_user_text(state: dict) -> tuple[str, bool]:
     lines.append(COMMAND_DOC)
     if (state.get("context") or {}).get("source") == "gta5-story":
         lines.append("这是 GTA5 故事模式。剧情信息来自附带截图中可读出的字幕和任务提示；context.mission 只表示任务状态，不能据此猜任务内容。")
+        with _lock:
+            recent = [text for at, text in _story_flow
+                      if time.monotonic() - at <= STORY_FLOW_MAX_AGE_SEC]
+        if recent:
+            lines.append("[最近识别到的剧情流，按时间先后] " + json.dumps(recent[-24:], ensure_ascii=False))
         lines.append('故事模式还支持 recall（召回自己的游戏人物到玩家身边，缺失时重新生成）。'
                      '玩家说你掉了、过来、把自己拉出来，或你需要脱困时，可输出动：[{"action":"recall"}]。'
                      '任务中只恢复跟随，不传送；动作执行后以随后状态为准，不要提前声称召回成功。')
@@ -186,10 +224,14 @@ def handle_state(buddy, state: dict) -> dict:
 
 def _handle_state_locked(buddy, state: dict) -> dict:
     """一轮 aiped 对话：节流判定 → BuddyBrain → 抽指令 → 字幕+朗读 → 回包。"""
-    global _last_llm, _last_state_at, _next_auto_at, _bridge_source, _bridge_source_at, _last_story_observe_at
+    global _last_llm, _last_state_at, _next_auto_at, _bridge_source, _bridge_source_at, _story_last_text
     with _lock:
         _last_state_at = time.monotonic()
+        previous_source = _bridge_source
         _bridge_source = (state.get("context") or {}).get("source", "fivem")
+        if previous_source != _bridge_source:
+            _story_flow.clear()
+            _story_last_text = ""
         _bridge_source_at = _last_state_at
         source = _bridge_source
         pending = list(_manual_texts)
@@ -217,17 +259,12 @@ def _handle_state_locked(buddy, state: dict) -> dict:
                     for e in state.get("events", []))
     if has_user and not long_user and source != "gta5-story":
         images = None
-    story_observe = (source == "gta5-story" and not has_user and
-                     not (state.get("context") or {}).get("cutscene") and
-                     time.monotonic() - _last_story_observe_at >= STORY_OBSERVE_SEC)
-    if not images and (has_user and source == "gta5-story" or long_user or story_observe or
+    if not images and (has_user and source == "gta5-story" or long_user or
                        (not has_user and time.monotonic() - _last_llm > 180)):
         try:
             image = capture_game_screen()
             if image:
                 images = [image]
-                if story_observe:
-                    _last_story_observe_at = time.monotonic()
         except Exception as e:  # screenshot failure must not discard user input
             _log(f"aiped 截屏失败，继续文字对话: {e}")
     if images:
@@ -289,8 +326,12 @@ def _make_handler(buddy):
 
 def start_server(buddy, port: int = 8809, log=None) -> ThreadingHTTPServer:
     """起 aiped 对话口；返回 server 对象（便于自测用临时端口）。"""
-    global _log
+    global _log, _story_worker_started
     _log = log or (lambda m: print(f"[aiped] {m}"))
+    if not _story_worker_started:
+        _story_worker_started = True
+        threading.Thread(target=_story_ocr_loop, args=(buddy,), daemon=True,
+                         name="gb-story-ocr").start()
     srv = ThreadingHTTPServer(("127.0.0.1", port), _make_handler(buddy))
     threading.Thread(target=srv.serve_forever, daemon=True, name="gb-aiped").start()
     return srv

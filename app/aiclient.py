@@ -278,3 +278,17 @@ class BuddyBrain:
         if not reply:
             raise AIOnlineError(f"chat-proxy 回复为空: {str(data)[:200]}")
         return reply
+
+    def inspect_game_text(self, image: str) -> str:
+        """One-shot visual OCR for game subtitles/objectives; does not touch chat history."""
+        messages = [
+            {"role": "system", "content": (
+                "你是游戏画面文字识别器。只提取清晰可见的对白字幕、任务目标和屏幕提示，"
+                "尽量保留原文；不要解释、续写或猜测。没有可读文字时只输出 NONE。最多输出 500 字。"
+            )},
+            {"role": "user", "content": [
+                {"type": "text", "text": "识别这张 GTA5 游戏截图里的字幕和任务文字。"},
+                {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{image}"}},
+            ]},
+        ]
+        return self._request(messages)

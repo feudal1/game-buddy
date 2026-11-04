@@ -189,6 +189,9 @@ def main() -> None:
         assert "text" in kinds and "image_url" in kinds, kinds
         img_part = next(p for p in content if p["type"] == "image_url")
         assert img_part["image_url"]["url"].startswith("data:image/jpeg;base64,QUJD")
+        brain.inspect_game_text("QUJD")
+        assert "识别这张 GTA5 游戏截图" in MockProxy.last_msg["content"][0]["text"]
+        assert "只提取清晰可见" in MockProxy.last_body["messages"][0]["content"]
 
         # 3.6) TTS 关闭时不发声
         from tts import Speaker
@@ -607,7 +610,21 @@ def main() -> None:
             "events": [{"type": "user_text", "text": "刚才他说什么"}],
         })
         assert story_need and "字幕" in story_txt and "不能据此猜任务内容" in story_txt
-        assert _aiped.STORY_OBSERVE_SEC == 300
+        assert _aiped.STORY_OCR_INTERVAL_SEC == 10
+        _, cutscene_need = _aiped.build_user_text({
+            "context": {"source": "gta5-story", "cutscene": True}, "events": []})
+        assert not cutscene_need, "过场期间只采 OCR，不触发自主对话"
+        _aiped._story_flow.clear()
+        _aiped._story_last_text = ""
+        _aiped._record_story_text("  Franklin: Let's go.  ")
+        _aiped._record_story_text("Franklin: Let's go.")
+        _aiped._record_story_text("NONE")
+        assert [line for _, line in _aiped._story_flow] == ["Franklin: Let's go."]
+        flow_text, _ = _aiped.build_user_text({
+            "context": {"source": "gta5-story"},
+            "events": [{"type": "user_text", "text": "刚才发生了什么"}],
+        })
+        assert "Franklin: Let's go." in flow_text
         _aiped._last_llm = time.monotonic()  # 模拟 handle_state 刚成功对话过
         _, need = _aiped.build_user_text({"events": []})
         assert not need, "刚说过话，无事件不应触发"
