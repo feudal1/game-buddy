@@ -148,18 +148,32 @@ def _record_story_text(text: str) -> None:
 
 
 def _story_ocr_loop(buddy) -> None:
+    _log("GTA5 字幕 OCR 线程已启动")
+    last_skip = ""
     while True:
         time.sleep(STORY_OCR_INTERVAL_SEC)
         with _lock:
             active = (_bridge_source == "gta5-story" and
                       time.monotonic() - _bridge_source_at <= 15)
             busy = _dialogue_lock.locked()
-        if not active or busy or not callable(getattr(buddy.brain, "inspect_game_text", None)):
+        reason = ("剧情模式心跳不在线" if not active else
+                  "人物对话占用中" if busy else
+                  "视觉识字接口不可用" if not callable(getattr(buddy.brain, "inspect_game_text", None)) else "")
+        if reason:
+            if reason != last_skip:
+                _log(f"GTA5 字幕 OCR 跳过: {reason}")
+            last_skip = reason
             continue
+        last_skip = ""
         try:
+            started = time.monotonic()
             image = capture_game_screen()
             text = buddy.brain.inspect_game_text(image) if image else ""
             _record_story_text(text)
+            cleaned = " ".join((text or "").split())[:500]
+            result = (cleaned if cleaned and cleaned.upper() != "NONE" else
+                      "未识别到文字" if image else "截图为空")
+            _log(f"GTA5 字幕 OCR ({time.monotonic() - started:.1f}s): {result}")
         except Exception as e:
             _log(f"GTA5 字幕 OCR 失败: {e}")
 
