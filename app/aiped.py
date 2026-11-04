@@ -178,9 +178,14 @@ def _handle_state_locked(buddy, state: dict) -> dict:
     if not need:
         return {"say": "", "commands": []}
     images = [image for _, image in pending if image] or None
-    # User input always gets fresh visual context; autonomous speech only after
+    # Longer user input gets fresh visual context; autonomous speech only after
     # more than three minutes since the previous reply (including initial turn).
-    if not images and (has_user or time.monotonic() - _last_llm > 180):
+    long_user = any(isinstance(e, dict) and e.get("type") == "user_text"
+                    and len(str(e.get("text") or "").strip()) > 5
+                    for e in state.get("events", []))
+    if has_user and not long_user:
+        images = None
+    if not images and (long_user or (not has_user and time.monotonic() - _last_llm > 180)):
         try:
             image = capture_game_screen()
             if image:

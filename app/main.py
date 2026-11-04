@@ -502,6 +502,12 @@ class BuddyApp:
         if text == "/quit":
             self.root.destroy()
             return
+        if len(text) <= 5:
+            self._snip_pending = None
+        elif not self._snip_pending:
+            self._hide_input()
+            self.root.after(120, lambda: self._send_long_input(text))
+            return
         self.entry_var.set("")
         self._append_chat_history("我", ("（截图）" if self._snip_pending else "") + text)
 
@@ -515,6 +521,20 @@ class BuddyApp:
         self.show_subtitle(f"我：{text}", 10)
         self.jobs.put(("manual", text))
         self._user_spoke()
+
+    def _send_long_input(self, text: str) -> None:
+        try:
+            from snip import grab_screen_b64
+            self._snip_pending = grab_screen_b64()
+        except Exception as e:
+            log(f"截图失败，继续文字对话: {e}")
+            self.entry_var.set("")
+            self._append_chat_history("我", text)
+            self.jobs.put(("manual", text))
+            self._user_spoke()
+            return
+        self.entry_var.set(text)
+        self._send_input()
 
     def _capture_now(self) -> None:
         if self._snipping:
@@ -1255,8 +1275,8 @@ class BuddyApp:
                 elif kind == "hotkey_map":
                     self._apply_hotkey_map(payload)
                 elif kind == "hotkey":
-                    # All capture hotkeys send a full screenshot without an overlay.
-                    self._capture_now()
+                    # Capture after submission only when the text exceeds five characters.
+                    self._toggle_input()
         except queue.Empty:
             pass
         self.root.after(80, self._poll_queue)

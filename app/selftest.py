@@ -660,13 +660,15 @@ def main() -> None:
             ensure_ascii=False).encode("utf-8"))
         assert resp["say"] == "收到啦，跟着你", resp
         assert resp["commands"] == [{"action": "follow"}], resp
-        assert fb.brain.last_images == ["fake-game-screen"]
+        assert fb.brain.last_images is None, "短对话不附截图，即使距上次回复超过三分钟"
         assert _aiped._next_auto_at - _aiped._last_llm == 600
         wake = _aiped.wake_status()
         assert wake and abs(wake["next_at"] - time.time()
                             - (_aiped._next_auto_at - time.monotonic())) < 2, wake
         assert wake["source"] == "gta5-story", wake
-        assert fb.ui.get_nowait() == ("chat_user", "跟我走")
+        user_event = fb.ui.get_nowait()
+        assert user_event in (("chat_user", "跟我走"),
+                              ("chat_user", {"text": "跟我走", "source": "gta5-story"}))
         sub = fb.ui.get_nowait()
         assert sub[0] == "text" and sub[1]["text"] == "收到啦，跟着你", sub
         assert fb.speak_q.get_nowait() == (sub[1]["sub_id"], "ついていく")
@@ -674,15 +676,20 @@ def main() -> None:
         assert resp2 == {"say": "", "commands": []}, resp2
         assert fb.brain.calls == 1, fb.brain.calls  # 节流生效，没再调 brain
         # Ctrl+Alt+G follows the live ped route; commands return on its next heartbeat.
-        assert _aiped.queue_manual_text("上车", "user-selected-screen")
+        assert _aiped.queue_manual_text("现在请跟我上车", "user-selected-screen")
         resp3 = _aiped_post(b'{"events": []}')
         assert resp3["commands"] == [{"action": "follow"}], resp3
         assert fb.brain.calls == 2
         assert "上车" in fb.brain.last_text
         assert "enter_vehicle" in fb.brain.last_text
         assert fb.brain.last_images == ["user-selected-screen"]
+        for message, expected in (("一二三四五", None), ("一二三四五六", ["fake-game-screen"])):
+            assert _aiped.queue_manual_text(message)
+            _aiped_post(b'{"events": []}')
+            assert fb.brain.last_images == expected
+        calls_after_input = fb.brain.calls
         _aiped_post(b'{"events": []}')
-        assert fb.brain.calls == 2  # queued input consumed exactly once
+        assert fb.brain.calls == calls_after_input  # queued input consumed exactly once
         _aiped._last_llm = time.monotonic() - 181
         _aiped._next_auto_at = time.monotonic() - 1
         _aiped_post(b'{"events": []}')
