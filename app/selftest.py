@@ -602,6 +602,12 @@ def main() -> None:
         txt, need = _aiped.build_user_text(
             {"you": {"health": 99}, "events": [{"type": "user_text", "text": "你好"}]})
         assert need and "你好" in txt and "当前局势" in txt, (need, txt)
+        story_txt, story_need = _aiped.build_user_text({
+            "context": {"source": "gta5-story", "cutscene": False},
+            "events": [{"type": "user_text", "text": "刚才他说什么"}],
+        })
+        assert story_need and "字幕" in story_txt and "不能据此猜任务内容" in story_txt
+        assert _aiped.STORY_OBSERVE_SEC == 300
         _aiped._last_llm = time.monotonic()  # 模拟 handle_state 刚成功对话过
         _, need = _aiped.build_user_text({"events": []})
         assert not need, "刚说过话，无事件不应触发"
@@ -661,7 +667,7 @@ def main() -> None:
             ensure_ascii=False).encode("utf-8"))
         assert resp["say"] == "收到啦，跟着你", resp
         assert resp["commands"] == [{"action": "follow"}], resp
-        assert fb.brain.last_images is None, "短对话不附截图，即使距上次回复超过三分钟"
+        assert fb.brain.last_images == ["fake-game-screen"], "GTA5 人物短对话也应带图以读取剧情字幕"
         assert _aiped._next_auto_at - _aiped._last_llm == 600
         wake = _aiped.wake_status()
         assert wake and abs(wake["next_at"] - time.time()

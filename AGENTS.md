@@ -1,6 +1,7 @@
 # AGENTS.md — game-buddy
 
 - 2026-11-04：游戏人物控制正本迁至 `E:\code\game-dev`：`fivem/` 是 FiveM Lua，`gta5-story/` 是 ScriptHookV 单机 ASI。两者复用 8809 协议；`context.source=gta5-story` 标识故事模式，任务栏 wake_source 同步返回。LLM 请求期间即使心跳暂时超过 10 秒，Ctrl+Alt+G 仍交给人物，避免掉回普通陪聊。构建/原生动作及 HTTP 自测见 game-dev README。
+- GTA5 剧情阅读：`app/aiped.py` 每 5 分钟最多主动附一张游戏截图，由视觉模型读取可见字幕/任务提示；玩家主动问剧情时也附图。过场状态由 game-dev ASI 上报并暂停自主观察。只评价可读证据，不补写无法辨认的台词。
 
 - 仓库职责：L4D2 实时战况陪玩字幕（SourceMod 数据源 + tkinter 桌面端 + TTS 连麦循环）。
   视觉原型在 python-tools/game_buddy（截图+VLM），本仓库是它的结构化数据继任者，**不用视觉监控游戏**。

@@ -21,6 +21,7 @@ from aiclient import AIOnlineError, split_reply
 
 AUTO_TICK_SEC = 180      # 无事件时多久自主说一句（2026-11-04 由 45s 调大：说话太频繁）
 DAMAGE_COOLDOWN_SEC = 8  # 受伤类事件的限频
+STORY_OBSERVE_SEC = 300
 
 COMMAND_DOC = (
     "如需在游戏里做动作，在回复最后追加一行「动：」，内容是 JSON 数组，"
@@ -38,6 +39,10 @@ COMMAND_DOC = (
     "看到玩家打开地图、暂停菜单，或切到编辑器、终端等工作界面，表示玩家正在干活。"
     "此时不要催促移动、开车或反复追问，简短回应后将等设为1200秒（20分钟）。"
     "玩家主动说话仍立即回应；不要把地图界面当成发呆或卡住。"
+    "GTA5 剧情观察时优先读截图里清晰可见的角色字幕、任务目标和屏幕提示，把识别到的文字作为剧情上下文；"
+    "字幕看不清或不完整就说明无法确认，不要补写台词。结合明确读到的内容，可以偶尔简短评价人物/情节；"
+    "不认识角色或剧情就只说观感，不编造背景。"
+    "剧情评价不要每次都说，连续两次剧情点评至少间隔 5 分钟；玩家正在操作或战斗时少插话。"
 )
 
 _log = print  # start_server 时换成 main.log，落 game_buddy.log
@@ -49,6 +54,7 @@ _sub_ids = itertools.count(1_000_000)  # 与 main._sub_seq 错开，字幕 id �
 _last_state_at = float('-inf')
 _bridge_source = "fivem"
 _bridge_source_at = 0.0  # 上次心跳的 monotonic 时刻，用于判断来源是否还新鲜
+_last_story_observe_at = 0.0
 _manual_texts: list[tuple[str, str | None]] = []
 
 
@@ -129,10 +135,17 @@ def build_user_text(state: dict) -> tuple[str, bool]:
         has_user = any(e.get("type") == "user_text" for e in events)
         has_damage = any(e.get("type") in ("damage", "ped_down") for e in events)
         auto_due = _next_auto_at if _next_auto_at else _last_llm + AUTO_TICK_SEC
+        context = state.get("context") or {}
+        story_due = (
+            context.get("source") == "gta5-story"
+            and not context.get("cutscene")
+            and now - _last_story_observe_at >= STORY_OBSERVE_SEC
+        )
         need = (
             has_user
             or (has_damage and now - _last_llm >= DAMAGE_COOLDOWN_SEC)
             or (not has_user and not has_damage and now >= auto_due)
+            or (story_due and now >= _next_auto_at)
         )
     lines: list[str] = []
     if has_user:
@@ -149,11 +162,15 @@ def build_user_text(state: dict) -> tuple[str, bool]:
         lines.append(f"[事件] {who}" + (f"，掉了 {amount} 血" if amount else "") +
                      "，反应一句并考虑行动")
     elif need:
-        lines.append("（玩家最近没说话，你根据局势主动说一句）")
+        if (state.get("context") or {}).get("source") == "gta5-story":
+            lines.append("（观察当前游戏画面并读取可见字幕/任务提示；有值得一提的新剧情才简短点评，否则自然聊当前局势）")
+        else:
+            lines.append("（玩家最近没说话，你根据局势主动说一句）")
     compact = {k: state.get(k) for k in ("you", "ped", "context") if state.get(k)}
     lines.append("[当前局势] " + json.dumps(compact, ensure_ascii=False))
     lines.append(COMMAND_DOC)
     if (state.get("context") or {}).get("source") == "gta5-story":
+        lines.append("这是 GTA5 故事模式。剧情信息来自附带截图中可读出的字幕和任务提示；context.mission 只表示任务状态，不能据此猜任务内容。")
         lines.append('故事模式还支持 recall（召回自己的游戏人物到玩家身边，缺失时重新生成）。'
                      '玩家说你掉了、过来、把自己拉出来，或你需要脱困时，可输出动：[{"action":"recall"}]。'
                      '任务中只恢复跟随，不传送；动作执行后以随后状态为准，不要提前声称召回成功。')
@@ -169,7 +186,7 @@ def handle_state(buddy, state: dict) -> dict:
 
 def _handle_state_locked(buddy, state: dict) -> dict:
     """一轮 aiped 对话：节流判定 → BuddyBrain → 抽指令 → 字幕+朗读 → 回包。"""
-    global _last_llm, _last_state_at, _next_auto_at, _bridge_source, _bridge_source_at
+    global _last_llm, _last_state_at, _next_auto_at, _bridge_source, _bridge_source_at, _last_story_observe_at
     with _lock:
         _last_state_at = time.monotonic()
         _bridge_source = (state.get("context") or {}).get("source", "fivem")
@@ -198,17 +215,23 @@ def _handle_state_locked(buddy, state: dict) -> dict:
     long_user = any(isinstance(e, dict) and e.get("type") == "user_text"
                     and len(str(e.get("text") or "").strip()) > 5
                     for e in state.get("events", []))
-    if has_user and not long_user:
+    if has_user and not long_user and source != "gta5-story":
         images = None
-    if not images and (long_user or (not has_user and time.monotonic() - _last_llm > 180)):
+    story_observe = (source == "gta5-story" and not has_user and
+                     not (state.get("context") or {}).get("cutscene") and
+                     time.monotonic() - _last_story_observe_at >= STORY_OBSERVE_SEC)
+    if not images and (has_user and source == "gta5-story" or long_user or story_observe or
+                       (not has_user and time.monotonic() - _last_llm > 180)):
         try:
             image = capture_game_screen()
             if image:
                 images = [image]
+                if story_observe:
+                    _last_story_observe_at = time.monotonic()
         except Exception as e:  # screenshot failure must not discard user input
             _log(f"aiped 截屏失败，继续文字对话: {e}")
     if images:
-        user_text += "\n[当前游戏截图] 结合截图判断你和玩家的位置、车辆与环境，不要猜测不存在的内容。"
+        user_text += "\n[当前游戏截图] 优先转写清晰可见的 GTA5 对话字幕、任务目标和提示，再据此理解剧情；无法辨认的文字不要猜。"
     try:
         reply = buddy.brain.chat(user_text, images=images)
     except AIOnlineError as e:
