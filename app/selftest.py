@@ -611,6 +611,17 @@ def main() -> None:
         _, need = _aiped.build_user_text(
             {"events": [{"type": "damage", "who": "you", "amount": 10}]})
         assert not need, "受伤在冷却内不应触发"
+        assert _aiped.extract_wait("好\n日：はい\n等：600") == ("好\n日：はい", 600)
+        assert _aiped.extract_wait("等：2")[1] == 30
+        assert _aiped.extract_wait("等：99999")[1] == 3600
+        assert _aiped.extract_wait("等：无效")[1] == _aiped.AUTO_TICK_SEC
+        _aiped._next_auto_at = time.monotonic() + 600
+        _aiped._last_llm = time.monotonic() - 200
+        assert not _aiped.build_user_text({"events": []})[1]
+        assert _aiped.build_user_text({"events": [{"type": "user_text", "text": "上车"}]})[1]
+        _aiped._next_auto_at = time.monotonic() - 1
+        assert _aiped.build_user_text({"events": []})[1]
+        _aiped._next_auto_at = 0.0
 
         class _FakeAipedBrain:
             def __init__(self):
@@ -618,7 +629,8 @@ def main() -> None:
 
             def chat(self, t):
                 self.calls += 1
-                return "收到啦，跟着你\n日：ついていく\n动：[{\"action\":\"follow\"}]"
+                self.last_text = t
+                return "收到啦，跟着你\n日：ついていく\n动：[{\"action\":\"follow\"}]\n等：600"
 
         class _FakeBuddy:
             def __init__(self):
@@ -644,12 +656,24 @@ def main() -> None:
             ensure_ascii=False).encode("utf-8"))
         assert resp["say"] == "收到啦，跟着你", resp
         assert resp["commands"] == [{"action": "follow"}], resp
+        assert 599 < _aiped._next_auto_at - time.monotonic() <= 600
         sub = fb.ui.get_nowait()
         assert sub[0] == "text" and sub[1]["text"] == "收到啦，跟着你", sub
         assert fb.speak_q.get_nowait() == (sub[1]["sub_id"], "ついていく")
         resp2 = _aiped_post(b'{"events": []}')
         assert resp2 == {"say": "", "commands": []}, resp2
         assert fb.brain.calls == 1, fb.brain.calls  # 节流生效，没再调 brain
+        # Ctrl+Alt+G follows the live ped route; commands return on its next heartbeat.
+        assert _aiped.queue_manual_text("上车")
+        resp3 = _aiped_post(b'{"events": []}')
+        assert resp3["commands"] == [{"action": "follow"}], resp3
+        assert fb.brain.calls == 2
+        assert "上车" in fb.brain.last_text
+        assert "enter_vehicle" in fb.brain.last_text
+        _aiped_post(b'{"events": []}')
+        assert fb.brain.calls == 2  # queued input consumed exactly once
+        _aiped._last_state_at = time.monotonic() - 11
+        assert not _aiped.queue_manual_text("普通陪聊")
         try:
             _aiped_post("{坏的".encode("utf-8"))
             raise AssertionError("坏 JSON 应 400")

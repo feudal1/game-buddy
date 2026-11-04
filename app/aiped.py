@@ -19,7 +19,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from aiclient import AIOnlineError, split_reply
 
-AUTO_TICK_SEC = 45       # 无事件时多久自主说一句
+AUTO_TICK_SEC = 180      # 无事件时多久自主说一句（2026-11-04 由 45s 调大：说话太频繁）
 DAMAGE_COOLDOWN_SEC = 8  # 受伤类事件的限频
 
 COMMAND_DOC = (
@@ -27,12 +27,26 @@ COMMAND_DOC = (
     '如：动：[{"action":"wander"}]。可用 action：follow(跟随玩家)/'
     "goto(带x,y,z地图坐标)/wander(附近闲逛)/stop(停下)/enter_vehicle(上车)/"
     "exit_vehicle(下车)/anim(带dict,name,duration)。没有动作就不加这行。"
+    "每次回复最后另加独立一行「等：秒数」，决定下次主动开口的等待时间（30到3600秒）。"
+    "根据当前局势和聊天节奏选择：需要跟进时短些，安静赶路或没话题时长些，不要一直打扰玩家。"
 )
 
 _log = print  # start_server 时换成 main.log，落 game_buddy.log
 _lock = threading.Lock()
 _last_llm = 0.0
+_next_auto_at = 0.0
 _sub_ids = itertools.count(1_000_000)  # 与 main._sub_seq 错开，字幕 id 全局唯一
+_last_state_at = float('-inf')
+_manual_texts: list[str] = []
+
+
+def queue_manual_text(text: str) -> bool:
+    """全局输入窗的文字随下一次人物心跳处理，动作随原 HTTP 回包回到游戏。"""
+    with _lock:
+        if time.monotonic() - _last_state_at > 10:
+            return False
+        _manual_texts.append(text)
+        return True
 
 
 def extract_commands(reply: str) -> tuple[str, list]:
@@ -55,6 +69,20 @@ def extract_commands(reply: str) -> tuple[str, list]:
     return "\n".join(kept).strip(), commands
 
 
+def extract_wait(reply: str) -> tuple[str, int]:
+    """模型的等待时间只用于调度，不进入字幕、语音和聊天正文。"""
+    wait = AUTO_TICK_SEC
+    kept = []
+    for line in reply.splitlines():
+        if line.strip().startswith(("等：", "等:")):
+            value = line.strip()[2:].strip()
+            if re.fullmatch(r"[0-9]{1,8}", value):
+                wait = max(30, min(3600, int(value)))
+        else:
+            kept.append(line)
+    return "\n".join(kept).strip(), wait
+
+
 def build_user_text(state: dict) -> tuple[str, bool]:
     """组本轮 user 消息；返回 (user_text, 是否触发对话)。带节流判定。"""
     global _last_llm
@@ -63,10 +91,11 @@ def build_user_text(state: dict) -> tuple[str, bool]:
     with _lock:
         has_user = any(e.get("type") == "user_text" for e in events)
         has_damage = any(e.get("type") in ("damage", "ped_down") for e in events)
+        auto_due = _next_auto_at if _next_auto_at else _last_llm + AUTO_TICK_SEC
         need = (
             has_user
             or (has_damage and now - _last_llm >= DAMAGE_COOLDOWN_SEC)
-            or (not has_user and not has_damage and now - _last_llm >= AUTO_TICK_SEC)
+            or (not has_user and not has_damage and now >= auto_due)
         )
     lines: list[str] = []
     if has_user:
@@ -92,7 +121,15 @@ def build_user_text(state: dict) -> tuple[str, bool]:
 
 def handle_state(buddy, state: dict) -> dict:
     """一轮 aiped 对话：节流判定 → BuddyBrain → 抽指令 → 字幕+朗读 → 回包。"""
-    global _last_llm
+    global _last_llm, _last_state_at, _next_auto_at
+    with _lock:
+        _last_state_at = time.monotonic()
+        pending = list(_manual_texts)
+        _manual_texts.clear()
+    if pending:
+        state = {**state, "events": list(state.get("events") or []) + [
+            {"type": "user_text", "text": text} for text in pending
+        ]}
     user_text, need = build_user_text(state)
     if not need:
         return {"say": "", "commands": []}
@@ -101,8 +138,10 @@ def handle_state(buddy, state: dict) -> dict:
     except AIOnlineError as e:
         _log(f"aiped 对话失败: {e}")
         return {"say": "", "commands": []}
+    reply, wait = extract_wait(reply)
     with _lock:
         _last_llm = time.monotonic()
+        _next_auto_at = _last_llm + wait
     reply, commands = extract_commands(reply)
     zh, ja = split_reply(reply)
     if not zh:
@@ -111,7 +150,7 @@ def handle_state(buddy, state: dict) -> dict:
     buddy.ui.put(("text", {"text": zh, "sub_id": sub_id, "wait_voice": bool(ja)}))
     if ja:
         buddy.speak_q.put((sub_id, ja))
-    _log(f"aiped: {zh}  动作={commands or '无'}")
+    _log(f"aiped: {zh}  动作={commands or '无'} 下次等待={wait}s")
     return {"say": zh, "commands": commands}
 
 

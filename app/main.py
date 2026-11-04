@@ -926,7 +926,10 @@ class BuddyApp:
                     kind, payload = self.jobs.get_nowait()
                     drained = True
                     if kind == "manual":
-                        manuals.append(payload)
+                        from aiped import queue_manual_text
+
+                        if not queue_manual_text(payload):
+                            manuals.append(payload)
                     elif kind == "snip":
                         snips.append(payload)
                     elif kind == "auto":
