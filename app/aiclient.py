@@ -257,6 +257,7 @@ class BuddyBrain:
                 "noMemoryInject": True,
                 "disableTools": True,
                 "chatSessionKey": "game-buddy",
+                "reasoning_effort": "none",
                 # 模型路由：zcode → 智谱 GLM-5.3-Flash（key 在工作助手设置页填）
                 "provider": self.provider,
             },

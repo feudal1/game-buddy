@@ -168,6 +168,7 @@ def main() -> None:
         r1 = brain.chat("（战况）坦克出现了", w.state)
         assert r1.startswith("收到："), r1
         assert MockProxy.last_body.get("provider") == "zcode", "默认应带 provider=zcode"
+        assert MockProxy.last_body.get("reasoning_effort") == "none", "陪玩请求应关闭思考"
         assert len(brain.history) == 2, brain.history
         r2 = brain.chat("刚才那波帅不帅", w.state)
         assert len(brain.history) == 4
