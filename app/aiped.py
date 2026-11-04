@@ -95,6 +95,12 @@ def extract_wait(reply: str) -> tuple[str, int]:
     return "\n".join(kept).strip(), wait
 
 
+def capture_game_screen() -> str:
+    from snip import grab_screen_b64
+
+    return grab_screen_b64()
+
+
 def build_user_text(state: dict) -> tuple[str, bool]:
     """组本轮 user 消息；返回 (user_text, 是否触发对话)。带节流判定。"""
     global _last_llm
@@ -156,8 +162,19 @@ def _handle_state_locked(buddy, state: dict) -> dict:
         need = False
     if not need:
         return {"say": "", "commands": []}
+    images = None
+    # User input always gets fresh visual context; autonomous speech only after
+    # more than three minutes since the previous reply (including initial turn).
+    if has_user or time.monotonic() - _last_llm > 180:
+        try:
+            image = capture_game_screen()
+            if image:
+                images = [image]
+                user_text += "\n[当前游戏截图] 结合截图判断你和玩家的位置、车辆与环境，不要猜测不存在的内容。"
+        except Exception as e:  # screenshot failure must not discard user input
+            _log(f"aiped 截屏失败，继续文字对话: {e}")
     try:
-        reply = buddy.brain.chat(user_text)
+        reply = buddy.brain.chat(user_text, images=images)
     except AIOnlineError as e:
         _log(f"aiped 对话失败: {e}")
         return {"say": "", "commands": []}

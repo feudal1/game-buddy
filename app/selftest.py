@@ -627,9 +627,10 @@ def main() -> None:
             def __init__(self):
                 self.calls = 0
 
-            def chat(self, t):
+            def chat(self, t, images=None):
                 self.calls += 1
                 self.last_text = t
+                self.last_images = images
                 return "收到啦，跟着你\n日：ついていく\n动：[{\"action\":\"follow\"}]\n等：600"
 
         class _FakeBuddy:
@@ -639,6 +640,8 @@ def main() -> None:
                 self.speak_q = _queue.Queue()
 
         fb = _FakeBuddy()
+        original_capture = _aiped.capture_game_screen
+        _aiped.capture_game_screen = lambda: "fake-game-screen"
         asrv = _aiped.start_server(fb, 0, log=lambda m: None)
         aport = asrv.server_address[1]
 
@@ -656,6 +659,7 @@ def main() -> None:
             ensure_ascii=False).encode("utf-8"))
         assert resp["say"] == "收到啦，跟着你", resp
         assert resp["commands"] == [{"action": "follow"}], resp
+        assert fb.brain.last_images == ["fake-game-screen"]
         assert 599 < _aiped._next_auto_at - time.monotonic() <= 600
         wake = _aiped.wake_status()
         assert wake and abs(wake["next_at"] - time.time() - 600) < 2, wake
@@ -674,10 +678,19 @@ def main() -> None:
         assert "enter_vehicle" in fb.brain.last_text
         _aiped_post(b'{"events": []}')
         assert fb.brain.calls == 2  # queued input consumed exactly once
+        _aiped._last_llm = time.monotonic() - 181
+        _aiped._next_auto_at = time.monotonic() - 1
+        _aiped_post(b'{"events": []}')
+        assert fb.brain.last_images == ["fake-game-screen"]
+        _aiped._last_llm = time.monotonic() - 60
+        _aiped._next_auto_at = time.monotonic() - 1
+        _aiped_post(b'{"events": []}')
+        assert fb.brain.last_images is None
+        calls_before_off = fb.brain.calls
         fb._ai_buddy = False
         _aiped._next_auto_at = time.monotonic() - 1
         _aiped_post(b'{"events": []}')
-        assert fb.brain.calls == 2  # global switch also gates FiveM autonomous speech
+        assert fb.brain.calls == calls_before_off  # global switch gates autonomous speech
         fb._ai_buddy = True
         _aiped._last_state_at = time.monotonic() - 11
         assert not _aiped.queue_manual_text("普通陪聊")
@@ -687,6 +700,7 @@ def main() -> None:
         except urllib.error.HTTPError as e:
             assert e.code == 400, e.code
         asrv.shutdown()
+        _aiped.capture_game_screen = original_capture
 
     print("SELFTEST OK")
 
