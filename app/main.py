@@ -80,6 +80,9 @@ def hotkey_loop(hotkeys: dict[int, tuple[int, list[int]]], ui: "queue.Queue") ->
     user32 = ctypes.windll.user32
     registered: dict[int, int] = {}
     for hid, (mods, vks) in hotkeys.items():
+        if hid == 3:  # Observe F10 without stealing GTA spawn/follow input.
+            registered[hid] = vks[0]
+            continue
         for vk in vks:
             if user32.RegisterHotKey(None, hid, mods, vk):
                 registered[hid] = vk
@@ -123,7 +126,8 @@ def hotkey_loop(hotkeys: dict[int, tuple[int, list[int]]], ui: "queue.Queue") ->
             time.sleep(0.02)
     finally:
         for hid in registered:
-            user32.UnregisterHotKey(None, hid)
+            if hid != 3:
+                user32.UnregisterHotKey(None, hid)
 
 
 class BuddyApp:
@@ -329,7 +333,7 @@ class BuddyApp:
         hk_in = self.cfg["hotkeys"]["input"].get("key", "G")
         hk_sn = self.cfg["hotkeys"]["snip"].get("key", "X")
         self.show_subtitle(
-            opening_text or f"陪玩字幕已启动 · Ctrl+Alt+{hk_in} 框选看图（Esc=纯文字）", 8
+            opening_text or f"陪玩字幕已启动 · Ctrl+Alt+{hk_in} 直接截图看图（F10 同样直接截图）", 8
         )
 
     # ---------------- 字幕窗 ----------------
@@ -1209,11 +1213,8 @@ class BuddyApp:
                 elif kind == "hotkey_map":
                     self._apply_hotkey_map(payload)
                 elif kind == "hotkey":
-                    # G/X 统一成「看图」流程：框选截图→GLM 视觉→字幕+语音
-                    if payload == 3:  # F10 captures directly without an overlay.
-                        self._capture_now()
-                    else:
-                        self._start_snip()
+                    # All capture hotkeys send a full screenshot without an overlay.
+                    self._capture_now()
         except queue.Empty:
             pass
         self.root.after(80, self._poll_queue)
