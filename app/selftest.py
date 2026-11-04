@@ -347,8 +347,8 @@ def main() -> None:
         assert cad.observe(True) == 60, "÷2 后夹到最快 1 分钟"
         assert cad.observe(True) == 60, "已经最快就停在 1 分钟"
         assert cad.observe(False) == 1200, "刚从看到变没看到：又回到 pivot"
-        assert cad.user_spoke() == 1200 and cad.last_seen is True, "用户说话 = 第一次看到，回到 pivot 并记为看到"
-        assert cad.user_spoke() == 600, "再说话：÷2"
+        assert cad.user_spoke() == 600 and cad.last_seen is True, "用户说话即使首次变化也减半，并记为看到"
+        assert cad.user_spoke() == 300, "再说话：÷2"
         for _ in range(20):
             cad.observe(False)
         assert cad.gap == 43200, "×2 最慢夹到 12 小时"

@@ -5,7 +5,7 @@
 - 挡内看到人 → 间隔 ÷2（加快），没看到 → ×2（放慢），不出挡
 - 「第一次」变化直接调到 pivot（默认 1200 秒 = 20 分钟一次）：刚从没看到变成看到、
   刚从看到变成没看到、或刚开机第一次判断，都先回到 pivot，之后再按 ×2/÷2 走
-- 用户主动说话（打字/框选看图）= 看到人：同 observe(True)，也记为「看到」
+- 用户主动说话（打字/框选看图）始终将间隔减半，也记为「看到」
 - 2026-11-03 定稿：全距「自动」挡已移除（原 ÷2 到 1 分钟 / ×2 到 12 小时的不限挡模式），
   挡位只在高/中/低之间切；main 用 is_first_change 判断「第一次看到/第一次没看到人」，
   此时把挡位自动切到中挡。set_band(None)（不限挡）仅作为纯计算能力保留，main 不再传入
@@ -67,5 +67,7 @@ class AdaptiveCadence:
         return self.gap
 
     def user_spoke(self) -> float:
-        """用户主动说话 = 看到人（第一次回到 pivot，之后 ÷2），并记为「看到」。返回新间隔。"""
-        return self.observe(True)
+        """User dialogue always halves the gap, including the first interaction."""
+        self.gap = self._clamp(self.gap / 2)
+        self.last_seen = True
+        return self.gap

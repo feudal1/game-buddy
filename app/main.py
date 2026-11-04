@@ -753,14 +753,14 @@ class BuddyApp:
     def _user_spoke(self) -> None:
         """用户主动说话（打字/框选看图）= 看到人：统一节奏加快，并从现在起重新计时（别紧跟着插一轮）。
 
-        上次是没看到/还没判断（= 第一次「看到」）时，挡位同样自动切到中挡；
+        对话后切到高活跃度，每次说话继续缩短间隔，最快一分钟；
         同时记下「说过话」，游戏里下一轮巡视以此为调频依据（不看摄像头）。
         """
         self._user_spoke_recently = True
         if not (self._auto_chat_on or self._idle_on):
             return
-        if self.cadence.is_first_change(True) and self._activity_level != "medium":
-            self._set_activity_level("medium")
+        if self._activity_level != "high":
+            self._set_activity_level("high")
         old = self.cadence.gap
         new = self.cadence.user_spoke()
         self._last_look_at = time.time()
