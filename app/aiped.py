@@ -31,6 +31,11 @@ COMMAND_DOC = (
     '如：动：[{"action":"wander"}]。可用 action：follow(跟随玩家)/'
     "goto(带x,y,z地图坐标)/wander(附近闲逛)/stop(停下)/enter_vehicle(上车)/"
     "exit_vehicle(下车)/anim(带dict,name,duration)。没有动作就不加这行。"
+    "上车结果以当前局势的ped.in_vehicle为准：true才表示你已在车内，false表示尚未上车。"
+    "you.in_vehicle是玩家的乘车状态，不能拿它当作你上车成功的证据。"
+    "发出enter_vehicle只表示尝试上车，当轮只能说正在上车；后续状态确认后才说已坐好。"
+    "如果仍未上车，结合距离说明还没上去，不编造成功或失败原因；已在车内不要重复上车。"
+    "现有状态不能确认你与玩家是否同一辆车，不能据此声称已坐上玩家的副驾驶。"
     "地图信息以当前局势的原生数据为准：you.pos是玩家、ped.pos是你自己的XYZ世界坐标（米），"
     "context.street/zone是所在街道/区域；context.waypoint是玩家在地图上标的导航点，"
     "其中pos是目标坐标、distance_2d是平面直线距离（米，不是道路里程），zone是目标区域。"
@@ -217,6 +222,10 @@ def build_user_text(state: dict) -> tuple[str, bool]:
             lines.append("（玩家最近没说话，你根据局势主动说一句）")
     compact = {k: state.get(k) for k in ("you", "ped", "context") if state.get(k)}
     lines.append("[当前局势] " + json.dumps(compact, ensure_ascii=False))
+    in_vehicle = (state.get("ped") or {}).get("in_vehicle")
+    if isinstance(in_vehicle, bool):
+        lines.append("[你的实际上车状态] " + (
+            "游戏确认你已在车内。" if in_vehicle else "游戏确认你目前未在车内，上车尚未成功。"))
     lines.append(COMMAND_DOC)
     if (state.get("context") or {}).get("source") == "gta5-story":
         lines.append("这是 GTA5 故事模式。剧情信息来自附带截图中可读出的字幕和任务提示；context.mission 只表示任务状态，不能据此猜任务内容。")
@@ -301,6 +310,10 @@ def _handle_state_locked(buddy, state: dict) -> dict:
         _last_llm = time.monotonic()
         _next_auto_at = _last_llm + wait
     reply, commands = extract_commands(reply)
+    if any(isinstance(cmd, dict) and cmd.get("action") == "enter_vehicle" for cmd in commands):
+        with _lock:
+            _next_auto_at = min(_next_auto_at, _last_llm + 30)
+        wait = min(wait, 30)
     zh, ja = split_reply(reply)
     if not zh:
         return {"say": "", "commands": commands}
