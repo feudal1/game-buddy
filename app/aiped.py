@@ -42,15 +42,15 @@ _next_auto_at = 0.0
 _sub_ids = itertools.count(1_000_000)  # 与 main._sub_seq 错开，字幕 id 全局唯一
 _last_state_at = float('-inf')
 _bridge_source = "fivem"
-_manual_texts: list[str] = []
+_manual_texts: list[tuple[str, str | None]] = []
 
 
-def queue_manual_text(text: str) -> bool:
+def queue_manual_text(text: str, image: str | None = None) -> bool:
     """全局输入窗的文字随下一次人物心跳处理，动作随原 HTTP 回包回到游戏。"""
     with _lock:
         if time.monotonic() - _last_state_at > 10 and not _dialogue_lock.locked():
             return False
-        _manual_texts.append(text)
+        _manual_texts.append((text, image))
         return True
 
 
@@ -158,7 +158,7 @@ def _handle_state_locked(buddy, state: dict) -> dict:
         _manual_texts.clear()
     if pending:
         state = {**state, "events": list(state.get("events") or []) + [
-            {"type": "user_text", "text": text} for text in pending
+            {"type": "user_text", "text": text} for text, _ in pending
         ]}
     user_text, need = build_user_text(state)
     has_user = any(isinstance(e, dict) and e.get("type") == "user_text"
@@ -167,17 +167,18 @@ def _handle_state_locked(buddy, state: dict) -> dict:
         need = False
     if not need:
         return {"say": "", "commands": []}
-    images = None
+    images = [image for _, image in pending if image] or None
     # User input always gets fresh visual context; autonomous speech only after
     # more than three minutes since the previous reply (including initial turn).
-    if has_user or time.monotonic() - _last_llm > 180:
+    if not images and (has_user or time.monotonic() - _last_llm > 180):
         try:
             image = capture_game_screen()
             if image:
                 images = [image]
-                user_text += "\n[当前游戏截图] 结合截图判断你和玩家的位置、车辆与环境，不要猜测不存在的内容。"
         except Exception as e:  # screenshot failure must not discard user input
             _log(f"aiped 截屏失败，继续文字对话: {e}")
+    if images:
+        user_text += "\n[当前游戏截图] 结合截图判断你和玩家的位置、车辆与环境，不要猜测不存在的内容。"
     try:
         reply = buddy.brain.chat(user_text, images=images)
     except AIOnlineError as e:

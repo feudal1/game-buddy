@@ -673,12 +673,13 @@ def main() -> None:
         assert resp2 == {"say": "", "commands": []}, resp2
         assert fb.brain.calls == 1, fb.brain.calls  # 节流生效，没再调 brain
         # Ctrl+Alt+G follows the live ped route; commands return on its next heartbeat.
-        assert _aiped.queue_manual_text("上车")
+        assert _aiped.queue_manual_text("上车", "user-selected-screen")
         resp3 = _aiped_post(b'{"events": []}')
         assert resp3["commands"] == [{"action": "follow"}], resp3
         assert fb.brain.calls == 2
         assert "上车" in fb.brain.last_text
         assert "enter_vehicle" in fb.brain.last_text
+        assert fb.brain.last_images == ["user-selected-screen"]
         _aiped_post(b'{"events": []}')
         assert fb.brain.calls == 2  # queued input consumed exactly once
         _aiped._last_llm = time.monotonic() - 181

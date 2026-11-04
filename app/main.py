@@ -1000,7 +1000,11 @@ class BuddyApp:
                         if not queue_manual_text(payload):
                             manuals.append(payload)
                     elif kind == "snip":
-                        snips.append(payload)
+                        from aiped import queue_manual_text
+
+                        if not queue_manual_text(payload.get("text") or "看看当前画面，结合局势回应。",
+                                                 payload.get("img")):
+                            snips.append(payload)
                     elif kind == "auto":
                         self.pending_events += payload
                     elif kind == "autochat":
