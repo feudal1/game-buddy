@@ -188,6 +188,24 @@ class BuddyApp:
         self.hint_label = tk.Label(self.win, text="", fg="#777",
                                    font=("Microsoft YaHei", 9))
         self.hint_label.pack(fill="x", padx=8, pady=(6, 0))
+        from tkinter.scrolledtext import ScrolledText
+        self.chat_history = ScrolledText(
+            self.win, wrap="word", font=("Microsoft YaHei", 11),
+            height=16, state="disabled", cursor="arrow")
+        self.chat_history.pack(fill="both", expand=True, padx=8, pady=6)
+        self.chat_history.bind("<Escape>", lambda e: self._on_input_esc())
+        self._chat_history_path = Path(__file__).with_name("chat_history.jsonl")
+        try:
+            lines = self._chat_history_path.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            lines = []
+        for line in lines[-1000:]:
+            try:
+                item = json.loads(line)
+                self._append_chat_history(item["role"], item["text"],
+                                          stamp=item["time"], persist=False)
+            except (ValueError, KeyError, TypeError):
+                continue
         self.entry_var = tk.StringVar()
         self.entry = tk.Entry(self.win, textvariable=self.entry_var,
                               font=("Microsoft YaHei", 13), width=42)
@@ -442,14 +460,32 @@ class BuddyApp:
                     self.cfg["hotkeys"]["input"].get("key", "G")).upper())
             )
         self.hint_label.config(text=hint)
-        w, h = 480, 100
+        w, h = 640, 460
         x = (self.win.winfo_screenwidth() - w) // 2
-        y = self.win.winfo_screenheight() - h - 220
+        y = max(0, (self.win.winfo_screenheight() - h) // 2)
         self.win.geometry(f"{w}x{h}+{x}+{y}")
         self.win.deiconify()
         self.win.attributes("-topmost", True)
         self.win.lift()
         self.entry.focus_force()
+
+    def _append_chat_history(self, role: str, text: str, *,
+                             stamp: str | None = None, persist: bool = True) -> None:
+        """Only called on the Tk thread; transcript survives model context resets."""
+        if not text:
+            return
+        stamp = stamp or time.strftime("%Y-%m-%d %H:%M:%S")
+        self.chat_history.config(state="normal")
+        self.chat_history.insert("end", f"{stamp}  {role}\n{text}\n\n")
+        self.chat_history.config(state="disabled")
+        self.chat_history.see("end")
+        if persist:
+            try:
+                with self._chat_history_path.open("a", encoding="utf-8") as stream:
+                    stream.write(json.dumps({"time": stamp, "role": role, "text": text},
+                                            ensure_ascii=False) + "\n")
+            except OSError as exc:
+                log(f"对话历史保存失败: {exc}")
 
     def _hide_input(self) -> None:
         self._snip_pending = None
@@ -467,16 +503,15 @@ class BuddyApp:
             self.root.destroy()
             return
         self.entry_var.set("")
+        self._append_chat_history("我", ("（截图）" if self._snip_pending else "") + text)
 
         if self._snip_pending:
             img, self._snip_pending = self._snip_pending, None
-            self.win.withdraw()
             self.show_subtitle(f"我：（截图）{text}".rstrip(), 10)
             self.jobs.put(("snip", {"img": img, "text": text}))
             self._user_spoke()
             return
 
-        self.win.withdraw()
         self.show_subtitle(f"我：{text}", 10)
         self.jobs.put(("manual", text))
         self._user_spoke()
@@ -1202,12 +1237,15 @@ class BuddyApp:
                 kind, payload = self.ui.get_nowait()
                 if kind == "text":
                     info = payload if isinstance(payload, dict) else {"text": str(payload)}
+                    self._append_chat_history("AI", info.get("text", ""))
                     self.show_subtitle(
                         info.get("text", ""),
                         seconds=info.get("seconds"),
                         sub_id=info.get("sub_id"),
                         wait_voice=bool(info.get("wait_voice")),
                     )
+                elif kind == "chat_user":
+                    self._append_chat_history("我", payload)
                 elif kind == "notice":
                     self.show_subtitle(payload)
                 elif kind == "sub_hide":

@@ -8,3 +8,4 @@ app/diag.out
 *.out
 plugin/_build/
 app/autoshots/
+app/chat_history.jsonl

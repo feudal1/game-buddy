@@ -666,6 +666,7 @@ def main() -> None:
         assert wake and abs(wake["next_at"] - time.time()
                             - (_aiped._next_auto_at - time.monotonic())) < 2, wake
         assert wake["source"] == "gta5-story", wake
+        assert fb.ui.get_nowait() == ("chat_user", "跟我走")
         sub = fb.ui.get_nowait()
         assert sub[0] == "text" and sub[1]["text"] == "收到啦，跟着你", sub
         assert fb.speak_q.get_nowait() == (sub[1]["sub_id"], "ついていく")

@@ -156,6 +156,10 @@ def _handle_state_locked(buddy, state: dict) -> dict:
         _bridge_source = (state.get("context") or {}).get("source", "fivem")
         pending = list(_manual_texts)
         _manual_texts.clear()
+    # Record native F9 messages; hotkey messages were recorded by the input window.
+    for event in state.get("events") or []:
+        if isinstance(event, dict) and event.get("type") == "user_text":
+            buddy.ui.put(("chat_user", str(event.get("text") or "")))
     if pending:
         state = {**state, "events": list(state.get("events") or []) + [
             {"type": "user_text", "text": text} for text, _ in pending
