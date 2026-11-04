@@ -38,9 +38,10 @@ COMMAND_DOC = (
     "导航点z_verified=false表示高度未经确认，不可直接当作可步行落点执行goto；"
     "可据此说明方向、目标与距离，实际移动仍需可靠地面坐标。"
     "每次回复最后另加独立一行「等：秒数」，决定下次主动开口的等待时间（30到3600秒）。"
-    "根据当前局势和聊天节奏选择：需要跟进时短些，安静赶路或没话题时长些，不要一直打扰玩家。"
+    "尽可能保持高活跃度：通常等30到120秒，最多300秒，主动结合局势和剧情自然聊天。"
+    "只有玩家超过15分钟没和你说话时，才允许超过300秒并逐渐降低活跃度。"
     "看到玩家打开地图、暂停菜单，或切到编辑器、终端等工作界面，表示玩家正在干活。"
-    "此时不要催促移动、开车或反复追问，简短回应后将等设为1200秒（20分钟）。"
+    "此时不要催促移动、开车或反复追问；最近仍有互动时等最多300秒，超过15分钟没互动才可等1200秒。"
     "玩家主动说话仍立即回应；不要把地图界面当成发呆或卡住。"
     "GTA5 剧情观察时优先读截图里清晰可见的角色字幕、任务目标和屏幕提示，把识别到的文字作为剧情上下文；"
     "字幕看不清或不完整就说明无法确认，不要补写台词。结合明确读到的内容，可以偶尔简短评价人物/情节；"
@@ -61,6 +62,7 @@ _story_flow: deque[tuple[float, str]] = deque(maxlen=STORY_FLOW_MAX_LINES)
 _story_last_text = ""
 _story_worker_started = False
 _manual_texts: list[tuple[str, str | None]] = []
+_last_user_at = time.monotonic()
 
 
 def queue_manual_text(text: str, image: str | None = None) -> bool:
@@ -238,7 +240,7 @@ def handle_state(buddy, state: dict) -> dict:
 
 def _handle_state_locked(buddy, state: dict) -> dict:
     """一轮 aiped 对话：节流判定 → BuddyBrain → 抽指令 → 字幕+朗读 → 回包。"""
-    global _last_llm, _last_state_at, _next_auto_at, _bridge_source, _bridge_source_at, _story_last_text
+    global _last_llm, _last_state_at, _next_auto_at, _bridge_source, _bridge_source_at, _story_last_text, _last_user_at
     with _lock:
         _last_state_at = time.monotonic()
         previous_source = _bridge_source
@@ -261,6 +263,10 @@ def _handle_state_locked(buddy, state: dict) -> dict:
     user_text, need = build_user_text(state)
     has_user = any(isinstance(e, dict) and e.get("type") == "user_text"
                    for e in state.get("events", []))
+    if has_user:
+        _last_user_at = time.monotonic()
+    idle_seconds = max(0, time.monotonic() - _last_user_at)
+    user_text += f"\n[互动节奏] 玩家距上次说话约{int(idle_seconds)}秒；15分钟内保持高活跃，等不得超过300秒。"
     if not getattr(buddy, "_ai_buddy", True) and not has_user:
         need = False
     if not need:
@@ -289,6 +295,8 @@ def _handle_state_locked(buddy, state: dict) -> dict:
         _log(f"aiped 对话失败: {e}")
         return {"say": "", "commands": []}
     reply, wait = extract_wait(reply)
+    if time.monotonic() - _last_user_at <= 900:
+        wait = min(wait, 300)
     with _lock:
         _last_llm = time.monotonic()
         _next_auto_at = _last_llm + wait
