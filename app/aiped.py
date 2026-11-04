@@ -33,6 +33,7 @@ COMMAND_DOC = (
 
 _log = print  # start_server 时换成 main.log，落 game_buddy.log
 _lock = threading.Lock()
+_dialogue_lock = threading.Lock()
 _last_llm = 0.0
 _next_auto_at = 0.0
 _sub_ids = itertools.count(1_000_000)  # 与 main._sub_seq 错开，字幕 id 全局唯一
@@ -120,6 +121,13 @@ def build_user_text(state: dict) -> tuple[str, bool]:
 
 
 def handle_state(buddy, state: dict) -> dict:
+    # Multiple 3s heartbeats can arrive while an LLM reply is still in flight.
+    # Recheck the due time after the previous reply has scheduled its next turn.
+    with _dialogue_lock:
+        return _handle_state_locked(buddy, state)
+
+
+def _handle_state_locked(buddy, state: dict) -> dict:
     """一轮 aiped 对话：节流判定 → BuddyBrain → 抽指令 → 字幕+朗读 → 回包。"""
     global _last_llm, _last_state_at, _next_auto_at
     with _lock:
