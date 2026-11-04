@@ -27,6 +27,12 @@ COMMAND_DOC = (
     '如：动：[{"action":"wander"}]。可用 action：follow(跟随玩家)/'
     "goto(带x,y,z地图坐标)/wander(附近闲逛)/stop(停下)/enter_vehicle(上车)/"
     "exit_vehicle(下车)/anim(带dict,name,duration)。没有动作就不加这行。"
+    "地图信息以当前局势的原生数据为准：you.pos是玩家、ped.pos是你自己的XYZ世界坐标（米），"
+    "context.street/zone是所在街道/区域；context.waypoint是玩家在地图上标的导航点，"
+    "其中pos是目标坐标、distance_2d是平面直线距离（米，不是道路里程），zone是目标区域。"
+    "waypoint为null表示没有标点；字段缺失表示未提供，不能凭截图编造精确坐标。"
+    "导航点z_verified=false表示高度未经确认，不可直接当作可步行落点执行goto；"
+    "可据此说明方向、目标与距离，实际移动仍需可靠地面坐标。"
     "每次回复最后另加独立一行「等：秒数」，决定下次主动开口的等待时间（30到3600秒）。"
     "根据当前局势和聊天节奏选择：需要跟进时短些，安静赶路或没话题时长些，不要一直打扰玩家。"
     "看到玩家打开地图、暂停菜单，或切到编辑器、终端等工作界面，表示玩家正在干活。"
