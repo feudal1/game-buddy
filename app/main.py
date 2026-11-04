@@ -88,16 +88,41 @@ def hotkey_loop(hotkeys: dict[int, tuple[int, list[int]]], ui: "queue.Queue") ->
             log(f"热键 id={hid} 全部候选键注册失败（都被占用？）")
     if not registered:
         return
-    ui.put(("hotkey_map", {hid: chr(vk) for hid, vk in registered.items()}))
+    ui.put(("hotkey_map", {hid: ("F10" if hid == 3 else chr(vk)) for hid, vk in registered.items()}))
     msg = ctypes.wintypes.MSG()
+    pressed: dict[int, bool] = {}
+    last_fire: dict[int, float] = {}
+
+    def fire(hid: int) -> None:
+        now = time.monotonic()
+        if now - last_fire.get(hid, -1.0) >= 0.25:
+            last_fire[hid] = now
+            log(f'热键触发 id={hid} key={"F10" if hid == 3 else chr(registered[hid])}')
+            ui.put(("hotkey", hid))
+
     try:
-        while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) != 0:
-            if msg.message == WM_HOTKEY:
-                hid = int(msg.wParam)
-                if hid in registered:
-                    ui.put(("hotkey", hid))
+        while True:
+            # 游戏可能吞掉 WM_HOTKEY；同时检查按键上升沿，避免长按重复呼出。
+            for hid, vk in registered.items():
+                mods = hotkeys[hid][0]
+                down = bool(user32.GetAsyncKeyState(vk) & 0x8000)
+                for mask, modifier in ((MOD_CONTROL, 0x11), (MOD_ALT, 0x12),
+                                       (MOD_SHIFT, 0x10)):
+                    down = down and (bool(user32.GetAsyncKeyState(modifier) & 0x8000)
+                                     == bool(mods & mask))
+                if down and not pressed.get(hid, False):
+                    fire(hid)
+                pressed[hid] = down
+            while user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 1):
+                if msg.message == 0x0012:  # WM_QUIT
+                    return
+                if msg.message == WM_HOTKEY and int(msg.wParam) in registered:
+                    hid = int(msg.wParam)
+                    if not pressed.get(hid, False):
+                        fire(hid)
+            time.sleep(0.02)
     finally:
-        for hid, vk in registered.items():
+        for hid in registered:
             user32.UnregisterHotKey(None, hid)
 
 
@@ -224,6 +249,8 @@ class BuddyApp:
                 ord(c) for c in fallback_letters if c != primary
             ]
             hotkeys[hid] = (mods, candidates)
+        # F10 is an unmodified alternative for games that intercept Ctrl/Alt.
+        hotkeys[3] = (0, [0x79])
         threading.Thread(target=hotkey_loop, args=(hotkeys, self.ui),
                          daemon=True, name="gb-hotkey").start()
 

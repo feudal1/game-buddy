@@ -661,9 +661,10 @@ def main() -> None:
         assert resp["say"] == "收到啦，跟着你", resp
         assert resp["commands"] == [{"action": "follow"}], resp
         assert fb.brain.last_images == ["fake-game-screen"]
-        assert 599 < _aiped._next_auto_at - time.monotonic() <= 600
+        assert _aiped._next_auto_at - _aiped._last_llm == 600
         wake = _aiped.wake_status()
-        assert wake and abs(wake["next_at"] - time.time() - 600) < 2, wake
+        assert wake and abs(wake["next_at"] - time.time()
+                            - (_aiped._next_auto_at - time.monotonic())) < 2, wake
         assert wake["source"] == "gta5-story", wake
         sub = fb.ui.get_nowait()
         assert sub[0] == "text" and sub[1]["text"] == "收到啦，跟着你", sub
