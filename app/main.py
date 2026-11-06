@@ -18,8 +18,10 @@ from __future__ import annotations
 import ctypes
 import ctypes.wintypes
 import json
+import os
 import queue
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -1351,6 +1353,21 @@ class BuddyApp:
         self.root.mainloop()
 
 
+def ensure_overlay() -> None:
+    """右上角「AI陪玩刷新倒计时」小窗（overlay/GameBuddyOverlay.exe，见 overlay/ 说明）。
+    exe 内有单实例互斥，重复拉起自动退出；显隐归它自己管（轮询 8797 的 game_online，
+    和游戏一起出现/消失），这里只负责拉起；exe 没编译过（不存在）就静默跳过。"""
+    exe = Path(__file__).resolve().parent.parent / "overlay" / "GameBuddyOverlay.exe"
+    if not exe.is_file():
+        return
+    flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    try:
+        subprocess.Popen([str(exe)], cwd=str(exe.parent), creationflags=flags,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        pass
+
+
 def main() -> None:
     if not cfgmod.load().get("enabled", True):
         log("config enabled=false，不启动")
@@ -1365,6 +1382,7 @@ def main() -> None:
         if opening:
             forward_to_running(opening)
         return
+    ensure_overlay()
     BuddyApp(opening, srv).run()
 
 

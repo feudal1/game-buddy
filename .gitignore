@@ -9,3 +9,4 @@ app/diag.out
 plugin/_build/
 app/autoshots/
 app/chat_history.jsonl
+overlay/GameBuddyOverlay.exe
