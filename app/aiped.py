@@ -238,6 +238,11 @@ def build_user_text(state: dict) -> tuple[str, bool]:
                      '支持shoot：徒步时向60米内可见且正在与玩家或你战斗的最近敌人开火3秒，没有符合条件目标会拒绝。'
                      '可输出动：[{"action":"shoot"}]；stop停止，follow恢复跟随。以context.shoot_help存在为当前插件支持的依据，缺失时不能使用shoot。'
                      'ped.shooting是实际开火状态，发出动作不等于开火成功或命中，不编造击杀。'
+                     '支持 give_weapon 给你自己发枪并立即手持：动：[{"action":"give_weapon","weapon":"武器名","ammo":弹药}]，'
+                     'weapon 必须是 WEAPON_* 枪械名，白名单以 context.weapon_help 为准（该字段缺失时不能使用），ammo 可省略默认250；'
+                     'ped.weapon 是你当前持有的枪名，null 表示未持枪，发其他枪会替换当前手持。'
+                     '支持 heal 给玩家回血：动：[{"action":"heal"}] 回满生命，或 {"action":"heal","amount":点数} 指定量；'
+                     '以 context.heal_help 存在为当前插件支持的依据，缺失时不能使用；玩家死亡或过场时不可用。'
                      '玩家说你掉了、过来、把自己拉出来，或你需要脱困时，可输出动：[{"action":"recall"}]。'
                      '任务中只恢复跟随，不传送；动作执行后以随后状态为准，不要提前声称召回成功。')
     return "\n".join(lines), need
