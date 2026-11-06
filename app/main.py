@@ -188,6 +188,10 @@ class BuddyApp:
         self.hint_label = tk.Label(self.win, text="", fg="#777",
                                    font=("Microsoft YaHei", 9))
         self.hint_label.pack(fill="x", padx=8, pady=(6, 0))
+        self.wake_label = tk.Label(self.win, text="", fg="#555",
+                                   font=("Microsoft YaHei", 9), anchor="w")
+        self.wake_label.pack(fill="x", padx=8, pady=(2, 0))
+        self._wake_job = None
         from tkinter.scrolledtext import ScrolledText
         self.chat_history = ScrolledText(
             self.win, wrap="word", font=("Microsoft YaHei", 11),
@@ -467,7 +471,35 @@ class BuddyApp:
         self.win.deiconify()
         self.win.attributes("-topmost", True)
         self.win.lift()
+        if self._wake_job:
+            self.root.after_cancel(self._wake_job)
+            self._wake_job = None
+        self._update_wake_label()
         self.entry.focus_force()
+
+    def _update_wake_label(self) -> None:
+        """Show the live game companion wake time while the chat window is open."""
+        if not self.win.winfo_exists() or not self.win.winfo_viewable():
+            return
+        try:
+            from aiped import wake_status
+            status = wake_status()
+        except Exception:  # noqa: BLE001
+            status = None
+        if not status:
+            text = "下次唤醒：游戏陪玩未连接"
+        elif status.get("busy"):
+            text = "下次唤醒：人物回复后更新"
+        else:
+            next_at = status.get("next_at")
+            if next_at:
+                remaining = max(0, int(next_at - time.time() + 0.999))
+                clock = time.strftime("%H:%M:%S", time.localtime(next_at))
+                text = f"下次唤醒：{clock}（{remaining // 60}分{remaining % 60}秒后）"
+            else:
+                text = "下次唤醒：暂无计划"
+        self.wake_label.config(text=text)
+        self._wake_job = self.root.after(1000, self._update_wake_label)
 
     def _append_chat_history(self, role: str, text: str, *,
                              stamp: str | None = None, persist: bool = True,
@@ -492,6 +524,9 @@ class BuddyApp:
 
     def _hide_input(self) -> None:
         self._snip_pending = None
+        if self._wake_job:
+            self.root.after_cancel(self._wake_job)
+            self._wake_job = None
         self.win.withdraw()
 
     def _on_input_esc(self) -> None:
