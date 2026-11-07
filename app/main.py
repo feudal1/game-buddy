@@ -31,6 +31,7 @@ import config as cfgmod
 from aiclient import (AIOnlineError, BuddyBrain, DirectGLM, split_reply,
                       split_seen_marker, state_summary_for)
 from cadence import ACTIVITY_BANDS, AdaptiveCadence
+from musicctl import extract_music_cmd, run_music_action
 from tts import Speaker
 from watcher import Watcher
 
@@ -193,6 +194,9 @@ class BuddyApp:
         self.wake_label = tk.Label(self.win, text="", fg="#555",
                                    font=("Microsoft YaHei", 9), anchor="w")
         self.wake_label.pack(fill="x", padx=8, pady=(2, 0))
+        self.music_label = tk.Label(self.win, text="", fg="#7a5c66",
+                                    font=("Microsoft YaHei", 9), anchor="w")
+        self.music_label.pack(fill="x", padx=8, pady=(0, 0))
         self._wake_job = None
         from tkinter.scrolledtext import ScrolledText
         self.chat_history = ScrolledText(
@@ -286,6 +290,8 @@ class BuddyApp:
                          daemon=True, name="gb-push").start()
         threading.Thread(target=self._ai_worker, daemon=True, name="gb-ai").start()
         threading.Thread(target=self._tts_worker, daemon=True, name="gb-tts").start()
+        threading.Thread(target=self._music_poll_loop, daemon=True,
+                         name="gb-music").start()
 
         # ---- 陪玩记录页（截图+台词存档查看）----
         try:
@@ -502,6 +508,32 @@ class BuddyApp:
                 text = "下次唤醒：暂无计划"
         self.wake_label.config(text=text)
         self._wake_job = self.root.after(1000, self._update_wake_label)
+
+    def _music_poll_loop(self) -> None:
+        """Ctrl+Alt+G 对话窗的「现在在放什么歌」：每 5s 问一次 chat-proxy 听歌房状态，
+        只在文案变化时推 ui 队列（不刷队列）；chat-proxy 不在线就留空。"""
+        last = None
+        while True:
+            text = ""
+            try:
+                from musicctl import room_state
+                data = room_state()
+                if data is not None:
+                    np = (data.get("state") or {}).get("nowPlaying")
+                    if np:
+                        name = str(np.get("songName") or np.get("title") or "").strip()
+                        author = str(np.get("author") or "").strip()
+                        text = f"♪ 现在在放：《{name}》"
+                        if author:
+                            text += f" — {author}"
+                    else:
+                        text = "♪ 音乐没在放"
+            except Exception:  # noqa: BLE001
+                text = ""
+            if text != last:
+                last = text
+                self.ui.put(("music", text))
+            time.sleep(5.0)
 
     def _append_chat_history(self, role: str, text: str, *,
                              stamp: str | None = None, persist: bool = True,
@@ -1228,6 +1260,12 @@ class BuddyApp:
                 self.last_auto = time.time()  # 走 auto 节流，稍后再试
             return
         self.ai_offline_shown = False
+        reply, music_cmd = extract_music_cmd(reply)
+        if music_cmd:
+            note = run_music_action(music_cmd)
+            log(f"音乐命令 {music_cmd} → {note or '失败/被拒'}")
+            if note:
+                self.ui.put(("chat_note", note))
         zh, ja = split_reply(reply)
         self._sub_seq += 1
         sub_id = self._sub_seq
@@ -1319,6 +1357,13 @@ class BuddyApp:
                         self._append_chat_history("我", payload)
                 elif kind == "notice":
                     self.show_subtitle(payload)
+                elif kind == "music":
+                    try:
+                        self.music_label.config(text=payload or "")
+                    except Exception:  # noqa: BLE001 - 窗口可能已销毁
+                        pass
+                elif kind == "chat_note":
+                    self._append_chat_history("🎵", str(payload))
                 elif kind == "sub_hide":
                     self._hide_subtitle_if(payload)
                 elif kind == "sub_timer":

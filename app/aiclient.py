@@ -215,6 +215,18 @@ class BuddyBrain:
         )
         if state:
             base += f"\n\n[实时战况] {state_summary_for(state)}"
+        try:
+            from musicctl import now_playing_brief
+            music = now_playing_brief()
+        except Exception:  # noqa: BLE001
+            music = ""
+        if music:
+            base += f"\n[背景音乐] B站听歌房正在放《{music}》"
+        base += (
+            "\n音乐控制：用户让你切歌/换首歌/暂停/继续/停止音乐，或点名放某首歌时，"
+            "回复最后单独加一行「歌：下一首/暂停/继续/停止/选一首/放《歌名或歌手》」真正执行；"
+            "「歌：」行不显示也不朗读。问现在放什么歌就看[背景音乐]回答，没有就是没在放。"
+        )
         return base
 
     def chat(

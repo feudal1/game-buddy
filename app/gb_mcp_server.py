@@ -90,6 +90,61 @@ def tool_recent_shots(args: dict) -> list[dict]:
     return [{"type": "text", "text": f"最近 {len(items)} 条巡视记录：\n" + "\n".join(items)}]
 
 
+def tool_music_state(_: dict) -> list[dict]:
+    from musicctl import now_playing
+
+    np = now_playing(force=True)
+    if not np:
+        return [{"type": "text",
+                 "text": "B站听歌房现在没在放歌（或工作助手 chat-proxy 8787 没在跑）。"}]
+    name = str(np.get("songName") or np.get("title") or "").strip()
+    author = str(np.get("author") or "").strip()
+    dur = int(np.get("durationSec") or 0)
+    lines = [f"正在放：《{name}》" + (f" — {author}" if author else "")]
+    if dur:
+        lines.append(f"时长 {dur // 60}:{dur % 60:02d}")
+    started = str(np.get("startedAt") or "")
+    if started:
+        lines.append(f"开始于 {started[:19].replace('T', ' ')}")
+    chosen = {"ai": "AI 选的", "user": "用户点的"}.get(str(np.get("chosenBy") or ""))
+    if chosen:
+        lines.append(f"来源：{chosen}")
+    return [{"type": "text", "text": "\n".join(lines)}]
+
+
+def tool_music_cmd(args: dict) -> list[dict]:
+    from musicctl import _CMD_LABELS, bili_search, choose_music, cmd
+
+    action = str(args.get("action") or "").strip().lower()
+    if action not in {"skip", "pause", "resume", "toggle", "stop", "pick", "play"}:
+        return [{"type": "text",
+                 "text": "action 只支持 skip/pause/resume/toggle/stop/pick/play。"}]
+    song = None
+    title = ""
+    if action == "play":
+        q = str(args.get("query") or "").strip()
+        if q:
+            hits = bili_search(q)
+            song = choose_music(hits)
+            if not song:
+                return [{"type": "text", "text": f"B站没搜到《{q}》，换个关键词试试。"}]
+        else:
+            song = {k: args[k] for k in
+                    ("bvid", "title", "songName", "author", "durationSec", "cover")
+                    if k in args}
+            if not song.get("bvid"):
+                return [{"type": "text",
+                         "text": "play 需要 query（搜歌关键词）或完整 song 字段（含 bvid）。"}]
+        title = str(song.get("songName") or song.get("title") or "")
+    res = cmd(action, song=song)
+    if not res.get("ok"):
+        return [{"type": "text", "text": f"命令被拒/失败: {res}"}]
+    label = _CMD_LABELS.get(action, action)
+    extra = f"《{title}》" if title else ""
+    return [{"type": "text",
+             "text": f"{label}{extra}（已下发，听歌房页约 1.5 秒内执行；pick/play 要等 AI 选歌/解析，十几秒才出声）"}]
+
+
 def tool_latest_shot(_: dict) -> list[dict]:
     hist = _read_json(APP_DIR / "autoshots" / "history.json") or []
     if not hist:
@@ -126,6 +181,24 @@ TOOLS = [
         "description": "拿最新一张巡视截图（图像）及其台词",
         "inputSchema": {"type": "object", "properties": {}, "required": []},
     },
+    {
+        "name": "music_state",
+        "description": "查 B 站听歌房现在在放什么歌（歌名/UP主/时长/点歌来源）；没在放或 chat-proxy 没起会说明",
+        "inputSchema": {"type": "object", "properties": {}, "required": []},
+    },
+    {
+        "name": "music_cmd",
+        "description": "控制 B 站听歌房背景音乐：skip=下一首/切歌、pause/resume/toggle/stop、pick=让 AI 选一首、play=按 query 搜歌播放",
+        "inputSchema": {"type": "object",
+                        "properties": {
+                            "action": {"type": "string",
+                                       "enum": ["skip", "pause", "resume", "toggle",
+                                                "stop", "pick", "play"]},
+                            "query": {"type": "string",
+                                      "description": "play 时的搜歌关键词（歌名/歌手）"},
+                        },
+                        "required": ["action"]},
+    },
 ]
 
 
@@ -136,6 +209,10 @@ def _dispatch(name: str, args: dict) -> list[dict]:
         return tool_recent_shots(args)
     if name == "latest_shot":
         return tool_latest_shot(args)
+    if name == "music_state":
+        return tool_music_state(args)
+    if name == "music_cmd":
+        return tool_music_cmd(args)
     raise KeyError(name)
 
 

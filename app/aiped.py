@@ -19,6 +19,7 @@ from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from aiclient import AIOnlineError, split_reply
+from musicctl import extract_music_cmd, run_music_action
 
 AUTO_TICK_SEC = 180      # 无事件时多久自主说一句（2026-11-04 由 45s 调大：说话太频繁）
 DAMAGE_COOLDOWN_SEC = 8  # 受伤类事件的限频
@@ -317,6 +318,12 @@ def _handle_state_locked(buddy, state: dict) -> dict:
         _log(f"aiped 对话失败: {e}")
         return {"say": "", "commands": []}
     reply, wait = extract_wait(reply)
+    reply, music_cmd = extract_music_cmd(reply)
+    if music_cmd:
+        note = run_music_action(music_cmd)
+        _log(f"aiped 音乐命令 {music_cmd} → {note or '失败/被拒'}")
+        if note:
+            buddy.ui.put(("chat_note", note))
     if time.monotonic() - _last_user_at <= 900:
         wait = min(wait, 300)
     with _lock:
