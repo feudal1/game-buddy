@@ -14,6 +14,13 @@ import urllib.request
 
 HISTORY_KEEP = 12  # 重置前最多带多少条历史（user+assistant 合计）
 
+# 每轮 user 消息末尾的格式提醒：system 里的两行约定会被长上下文/指令行冲淡，
+# 模型一旦在历史里学到无「日：」的回复就会连续掉格式（语音全哑），
+# 把要求放在用户消息最后一行利用近因效应稳住输出。
+_FORMAT_TAIL = (
+    "\n回复格式：第一行中文；第二行以「日：」开头写对应日语口语（供语音朗读），两行意思一致。"
+)
+
 
 class AIOnlineError(RuntimeError):
     """chat-proxy 不在线 / 请求失败。"""
@@ -226,7 +233,7 @@ class BuddyBrain:
             user_msg: dict = {
                 "role": "user",
                 "content": [
-                    {"type": "text", "text": user_text or "（截图）看看现在什么情况"},
+                    {"type": "text", "text": (user_text or "（截图）看看现在什么情况") + _FORMAT_TAIL},
                 ]
                 + [
                     {
@@ -237,7 +244,7 @@ class BuddyBrain:
                 ],
             }
         else:
-            user_msg = {"role": "user", "content": user_text}
+            user_msg = {"role": "user", "content": user_text + _FORMAT_TAIL}
         messages = (
             [{"role": "system", "content": self._system(state)}]
             + self.history[-HISTORY_KEEP:]
