@@ -8,6 +8,9 @@
 - AI 全部走工作助手 chat-proxy `http://127.0.0.1:8787/api/chat`
   （`plainCompletion+noMemoryInject`，默认带 `provider=zcode` → 智谱 GLM-5.3-Flash，
   key 在工作助手「AI 模型 Key 设置」页填 / `.local/zcode-config.json`）。本仓库不存密钥。
+  chat-proxy 侧 plainCompletion 有上游回退链（2026-11-08）：GLM 挂了自动换
+  provider_config 里的 rabit/wawa 等 OpenAI 兼容供应商，全挂才算 AI 离线；
+  本仓库不用感知（实现见 ts-assistant AGENTS.md「模型设置」末条）。
 - 双游戏：L4D2（SourceMod→JSON 文件）+ 怪猎世界（app/mhw_reader.py，ctypes 只读内存，
   特征码来自 HunterPie/longinus 的 monster-hunter-world.yaml，大版本更新后失配要同步该文件）。
   队友伤害等需要远程调游戏函数的项不做。
