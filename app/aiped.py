@@ -234,7 +234,7 @@ def build_user_text(state: dict) -> tuple[str, bool]:
                       if time.monotonic() - at <= STORY_FLOW_MAX_AGE_SEC]
         if recent:
             lines.append("[最近识别到的剧情流，按时间先后] " + json.dumps(recent[-24:], ensure_ascii=False))
-        lines.append('故事模式还支持 recall（召回自己的游戏人物到玩家身边，缺失时重新生成）。'
+        lines.append('故事模式还支持 recall/teleport（把你瞬移到玩家身边，缺失时重新生成）。'
                      '支持shoot：徒步时向60米内可见且正在与玩家或你战斗的最近敌人开火3秒，没有符合条件目标会拒绝。'
                      '可输出动：[{"action":"shoot"}]；stop停止，follow恢复跟随。以context.shoot_help存在为当前插件支持的依据，缺失时不能使用shoot。'
                      'ped.shooting是实际开火状态，发出动作不等于开火成功或命中，不编造击杀。'
@@ -243,8 +243,10 @@ def build_user_text(state: dict) -> tuple[str, bool]:
                      'ped.weapon 是你当前持有的枪名，null 表示未持枪，发其他枪会替换当前手持。'
                      '支持 heal 给玩家回血：动：[{"action":"heal"}] 回满生命，或 {"action":"heal","amount":点数} 指定量；'
                      '以 context.heal_help 存在为当前插件支持的依据，缺失时不能使用；玩家死亡或过场时不可用。'
-                     '玩家说你掉了、过来、把自己拉出来，或你需要脱困时，可输出动：[{"action":"recall"}]。'
-                     '任务中只恢复跟随，不传送；动作执行后以随后状态为准，不要提前声称召回成功。')
+                     '玩家说你掉了、过来、瞬移/传送到我身边或车上、跟我来、把自己拉出来，或你需要脱困时，可输出动：[{"action":"recall"}]。'
+                     '玩家在车内时会直接坐进空副驾驶或后座，车满则落在玩家旁边地面；任务中也可以瞬移。'
+                     '以 context.recall_help 存在为当前插件支持的依据，缺失时不能使用 recall/teleport。'
+                     '动作执行后以随后状态为准，不要提前声称瞬移成功。')
     return "\n".join(lines), need
 
 
