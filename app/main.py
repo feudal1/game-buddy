@@ -83,9 +83,6 @@ def hotkey_loop(hotkeys: dict[int, tuple[int, list[int]]], ui: "queue.Queue") ->
     user32 = ctypes.windll.user32
     registered: dict[int, int] = {}
     for hid, (mods, vks) in hotkeys.items():
-        if hid == 3:  # Observe F10 without stealing GTA spawn/follow input.
-            registered[hid] = vks[0]
-            continue
         for vk in vks:
             if user32.RegisterHotKey(None, hid, mods, vk):
                 registered[hid] = vk
@@ -94,7 +91,7 @@ def hotkey_loop(hotkeys: dict[int, tuple[int, list[int]]], ui: "queue.Queue") ->
             log(f"热键 id={hid} 全部候选键注册失败（都被占用？）")
     if not registered:
         return
-    ui.put(("hotkey_map", {hid: ("F10" if hid == 3 else chr(vk)) for hid, vk in registered.items()}))
+    ui.put(("hotkey_map", {hid: chr(vk) for hid, vk in registered.items()}))
     msg = ctypes.wintypes.MSG()
     pressed: dict[int, bool] = {}
     last_fire: dict[int, float] = {}
@@ -103,7 +100,7 @@ def hotkey_loop(hotkeys: dict[int, tuple[int, list[int]]], ui: "queue.Queue") ->
         now = time.monotonic()
         if now - last_fire.get(hid, -1.0) >= 0.25:
             last_fire[hid] = now
-            log(f'热键触发 id={hid} key={"F10" if hid == 3 else chr(registered[hid])}')
+            log(f'热键触发 id={hid} key={chr(registered[hid])}')
             ui.put(("hotkey", hid))
 
     try:
@@ -129,8 +126,7 @@ def hotkey_loop(hotkeys: dict[int, tuple[int, list[int]]], ui: "queue.Queue") ->
             time.sleep(0.02)
     finally:
         for hid in registered:
-            if hid != 3:
-                user32.UnregisterHotKey(None, hid)
+            user32.UnregisterHotKey(None, hid)
 
 
 class BuddyApp:
@@ -281,8 +277,6 @@ class BuddyApp:
                 ord(c) for c in fallback_letters if c != primary
             ]
             hotkeys[hid] = (mods, candidates)
-        # F10 is an unmodified alternative for games that intercept Ctrl/Alt.
-        hotkeys[3] = (0, [0x79])
         threading.Thread(target=hotkey_loop, args=(hotkeys, self.ui),
                          daemon=True, name="gb-hotkey").start()
 
@@ -363,7 +357,7 @@ class BuddyApp:
         hk_in = self.cfg["hotkeys"]["input"].get("key", "G")
         hk_sn = self.cfg["hotkeys"]["snip"].get("key", "X")
         self.show_subtitle(
-            opening_text or f"陪玩字幕已启动 · Ctrl+Alt+{hk_in} 自动截图并输入（F10 同样可用）", 8
+            opening_text or f"陪玩字幕已启动 · Ctrl+Alt+{hk_in} 呼出对话", 8
         )
 
     # ---------------- 字幕窗 ----------------
