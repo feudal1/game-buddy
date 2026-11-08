@@ -82,7 +82,7 @@ def state_summary_for(state: dict | None) -> str:
 
 
 class DirectGLM:
-    """主视觉模型 + 可选备用 OpenAI 兼容模型；仅主端点明确额度耗尽时切备用。"""
+    """主视觉模型 + 可选备用 OpenAI 兼容模型；主端点 402/429 时切备用。"""
 
     def __init__(self, base_url: str, model: str, key_file: str,
                  fallback_base_url: str = "", fallback_model: str = "",
@@ -111,18 +111,14 @@ class DirectGLM:
 
     @staticmethod
     def _is_quota_exhausted(error: Exception) -> bool:
-        """只把额度/余额耗尽视为可切备用；鉴权、模型名、网络错误都不触发，避免掩盖配置问题。"""
+        """402/429（额度耗尽或限流，都是临时性「这家不行」）切备用；鉴权、模型名错误不切，避免掩盖配置问题。"""
         if isinstance(error, urllib.error.HTTPError):
             try:
                 body = error.read(8192).decode("utf-8", "replace").lower()
             except Exception:
                 body = ""
             text = f"{body} {error.reason}".lower()
-            quota_words = (
-                "quota", "credit", "balance", "insufficient", "额度", "余额", "用尽", "耗尽",
-                "使用上限", "限额将在", "达到.*上限", "usage limit", "rate limit exceeded",
-            )
-            if error.code in (402, 429) and any(word in text for word in quota_words):
+            if error.code in (402, 429):
                 return True
             # 401 only qualifies when the body explicitly identifies exhausted quota/credit, not an invalid key.
             if error.code == 401 and any(word in text for word in ("quota exhausted", "credits exhausted", "额度耗尽", "余额耗尽")):
@@ -163,7 +159,7 @@ class DirectGLM:
         return reply
 
     def chat(self, text: str, images: list[str] | None = None) -> str:
-        """一轮视觉对话；只有主端点明确额度耗尽时才切 gpt-6.1-luna。"""
+        """一轮视觉对话；主端点 402/429（额度/限流）时才切 fallback_api 备用。"""
         content: list[dict] = [{"type": "text", "text": text}]
         for b64 in images or []:
             content.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}})
@@ -181,14 +177,14 @@ class DirectGLM:
             self._primary_quota_exhausted = True
             if self.on_fallback:
                 try:
-                    self.on_fallback(f"主模型 {self.model} 返回额度耗尽；切换备用模型 {self.fallback_model}")
+                    self.on_fallback(f"主模型 {self.model} 不可用（{e}）；切换备用模型 {self.fallback_model}")
                 except Exception:
                     pass
             try:
                 return self._post(self.fallback_base_url, self.fallback_model,
                                   self.fallback_api_key, content)
             except Exception as fallback_error:  # noqa: BLE001
-                raise AIOnlineError(f"主 GLM 额度耗尽；备用 {self.fallback_model} 也失败: {fallback_error}") from fallback_error
+                raise AIOnlineError(f"主 GLM 不可用；备用 {self.fallback_model} 也失败: {fallback_error}") from fallback_error
 
 
 class BuddyBrain:
@@ -297,6 +293,15 @@ class BuddyBrain:
         if not reply:
             raise AIOnlineError(f"chat-proxy 回复为空: {str(data)[:200]}")
         return reply
+
+    def vision_once(self, text: str, images: list[str]) -> str:
+        """一次性带图对话（不进 history）：直连 GLM 全挂时走 chat-proxy 供应商回退链兜底。"""
+        content: list[dict] = [{"type": "text", "text": text}]
+        content += [
+            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b}"}}
+            for b in images
+        ]
+        return self._request([{"role": "user", "content": content}])
 
     def inspect_game_text(self, image: str) -> str:
         """One-shot visual OCR for game subtitles/objectives; does not touch chat history."""

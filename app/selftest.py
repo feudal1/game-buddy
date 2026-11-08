@@ -66,7 +66,7 @@ def write_state(path: Path, seq_events: list[dict], extra: dict | None = None) -
 
 
 def main() -> None:
-    # DirectGLM：只有明确额度耗尽才 fallback，不能把鉴权/模型名错误吞成备用切换。
+    # DirectGLM：402/429（额度耗尽或限流）才 fallback，不能把鉴权/模型名错误吞成备用切换。
     class Resp:
         def __init__(self, payload): self.payload = payload
         def __enter__(self): return self
@@ -101,6 +101,17 @@ def main() -> None:
             raise AssertionError("invalid key must not fallback")
         except AIOnlineError:
             pass
+    # 纯限流 429（body/reason 都没有额度字样）也要切备用：限流是临时的，让备用顶上
+    def rate_limited_then_ok(req, timeout):
+        calls.append(req.full_url)
+        if "primary.invalid" in req.full_url:
+            raise urllib.error.HTTPError(req.full_url, 429, "TooManyRequests", {},
+                                         __import__("io").BytesIO(b'{"error":{"message":"too many requests"}}'))
+        return Resp({"choices": [{"message": {"content": "ok2"}}]})
+    calls.clear()
+    with patch("urllib.request.urlopen", side_effect=rate_limited_then_ok):
+        assert fallback.chat("test", ["jpeg"]) == "ok2"
+    assert len(calls) == 2 and "fallback.invalid" in calls[1], calls
     key_file.unlink(missing_ok=True)
 
     # 1) mock chat-proxy

@@ -1076,9 +1076,15 @@ class BuddyApp:
         try:
             reply = self.glm.chat(text, images or None)
         except AIOnlineError as e:
-            log(f"自动巡视失败: {e}")
-            self.ui.put(("notice", f"（自动巡视失败: {str(e)[:100]}）"))
-            return
+            # GLM 直连（含 fallback_api 备用）不行 → chat-proxy 供应商回退链兜底
+            #（服务端按序试 zcode→默认视觉→provider_config 各家，OpenRouter 免费模型动态识别且带图只挑视觉款）
+            try:
+                reply = self.brain.vision_once(text, images)
+                log(f"巡视改走 chat-proxy 回退链成功（GLM 直连失败: {str(e)[:120]}）")
+            except AIOnlineError as e2:
+                log(f"自动巡视失败: {e}；chat-proxy 兜底也失败: {e2}")
+                self.ui.put(("notice", f"（自动巡视失败: {str(e2)[:100]}）"))
+                return
         log(f"自动巡视回复全文:\n{reply}")
         person_present = None
         if adaptive:
