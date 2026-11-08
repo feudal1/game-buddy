@@ -91,11 +91,13 @@ def bili_search(q: str) -> list[dict]:
 
 def choose_music(list_items: list[dict]) -> dict | None:
     """从搜索结果挑适合「听」的一条：和服务端 chooseMusicVideo 同规则
-    （时长 45s~25min、避开直播/录播/回放，取第一个合格的）。"""
+    （时长 45s~25min、避开直播/录播/回放，歌曲区间 1~10 分钟优先——
+    不然「放《降温》」会挑到 20 分钟的歌词解读视频）。"""
     ok = [v for v in list_items if 45 <= int(v.get("durationSec") or 0) <= 1500]
     nice = [v for v in ok
             if not any(k in str(v.get("title") or "") for k in ("直播", "录播", "回放"))]
-    pool = nice or ok or list_items
+    songlike = [v for v in nice if 60 <= int(v.get("durationSec") or 0) <= 600]
+    pool = songlike or nice or ok or list_items
     return pool[0] if pool else None
 
 
