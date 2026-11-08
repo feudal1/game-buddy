@@ -1222,9 +1222,12 @@ class BuddyApp:
             self.ui.put(("notice", f"（zcode_cli 模块缺失: {e}）"))
             return
         except Exception as e:  # noqa: BLE001
-            log(f"ZCode 失败: {e}")
-            log("ZCode 完整回复/错误见上一条；常见原因：ZCode 供应商通道不可用")
-            self.ui.put(("notice", f"（ZCode 失败: {str(e)[:140]}）"))
+            # ZCode 挂了（额度上限/通道故障）→ 回退 BuddyBrain chat-proxy 回退链，
+            # 用户照样拿到陪玩回复；ZCode 恢复后下次唤起自动回主路，无需切配置
+            log(f"ZCode 失败，回退 chat-proxy 陪玩AI: {e}")
+            self.ui.put(("notice", "（ZCode 不可用，陪玩AI顶上）"))
+            self._call(f"（用户说）{text}", manual=True,
+                       images=images, requeue_on_fail=False)
             return
         log(f"ZCode 回复全文:\n{reply}")
         display = reply if len(reply) <= 400 else reply[:400] + " …（全文见 game_buddy.log）"

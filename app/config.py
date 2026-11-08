@@ -9,7 +9,8 @@ CONFIG_PATH = Path(__file__).with_name("config.json")
 
 DEFAULTS: dict[str, Any] = {
     "enabled": True,
-    # ai_mode：zcode = 唤起直接连 ZCode 新会话（不走 chat-proxy/GLM API）；
+    # ai_mode：zcode = 唤起直接连 ZCode 新会话（不走 chat-proxy/GLM API，
+    #          失败自动回退 chat-proxy 陪玩AI）；
     #          proxy = 走工作助手 chat-proxy（provider=zcode → GLM-5.3-Flash）
     "ai_mode": "zcode",
     "zcode": {
