@@ -1333,6 +1333,18 @@ class BuddyApp:
                 # 任务栏「活跃度」弹窗：{"cmd":"activity","level":"high|medium|low"}（旧 auto 按中挡）
                 self._set_activity_level(str(msg.get("level", "")))
                 continue
+            if cmd == "say":
+                # 外部系统播报：{"cmd":"say","text":"中文字幕","ja":"日语朗读","seconds":N}
+                # 与 AI 回复同一路径：字幕等语音读完才收起，ja 为空则定时收起。
+                self._sub_seq += 1
+                sub_id = self._sub_seq
+                zh = str(msg.get("text") or "")
+                ja = str(msg.get("ja") or "")
+                self.ui.put(("text", {"text": zh, "sub_id": sub_id,
+                                      "wait_voice": bool(ja),
+                                      "seconds": msg.get("seconds")}))
+                self.speak_q.put((sub_id, ja))
+                continue
             if text:
                 self.ui.put(("text", text))
 
