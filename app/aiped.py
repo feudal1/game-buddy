@@ -228,6 +228,8 @@ def build_user_text(state: dict) -> tuple[str, bool]:
         lines.append("[你的实际上车状态] " + (
             "游戏确认你已在车内。" if in_vehicle else "游戏确认你目前未在车内，上车尚未成功。"))
     lines.append(COMMAND_DOC)
+    lines.append('context.last_action 是你最近一次动作的执行结果（ok/detail），据此如实回复成功或失败原因；'
+                 '它只反映最近一次指令，之后以最新状态为准。')
     if (state.get("context") or {}).get("source") == "gta5-story":
         lines.append("这是 GTA5 故事模式。剧情信息来自附带截图中可读出的字幕和任务提示；context.mission 只表示任务状态，不能据此猜任务内容。")
         with _lock:
@@ -236,16 +238,19 @@ def build_user_text(state: dict) -> tuple[str, bool]:
         if recent:
             lines.append("[最近识别到的剧情流，按时间先后] " + json.dumps(recent[-24:], ensure_ascii=False))
         lines.append('故事模式还支持 recall/teleport（把你瞬移到玩家身边，缺失时重新生成）。'
-                     '支持shoot：徒步时向60米内可见且正在与玩家或你战斗的最近敌人开火3秒，没有符合条件目标会拒绝。'
-                     '可输出动：[{"action":"shoot"}]；stop停止，follow恢复跟随。以context.shoot_help存在为当前插件支持的依据，缺失时不能使用shoot。'
+                     '支持shoot：进入持续射击模式，只向60米内视线可见且正在与玩家或你战斗的最近敌人开火；'
+                     '徒步和乘车都行（车内扫射），找不到目标时待机继续找，stop/follow/goto等移动指令退出。'
+                     '可输出动：[{"action":"shoot"}]；以context.shoot_help存在为当前插件支持的依据，缺失时不能使用shoot。'
                      '空手直接 shoot 会自动补一把手枪；想要别的枪先 give_weapon。'
                      'ped.shooting是实际开火状态，发出动作不等于开火成功或命中，不编造击杀。'
-                     '支持 shoot_ped 对行人开枪：徒步时向60米内视线可见的最近行人开火3秒，不限交战状态；'
+                     '支持 shoot_ped 对行人开枪：进入持续射击模式，向60米内视线可见的最近行人开火，不限交战状态；'
                      '玩家用枪瞄准某个行人时优先打他。不会打玩家、动物和尸体，但可能误伤任务 NPC、惊动路人触发通缉；'
-                     '无目标则拒绝。以 context.shoot_ped_help 存在为当前插件支持的依据，缺失时不能使用 shoot_ped。'
-                     '空手自动补手枪。stop停止，follow恢复跟随。'
+                     '找不到目标待机继续找，stop/follow退出。车内也能打。'
+                     '以 context.shoot_ped_help 存在为当前插件支持的依据，缺失时不能使用 shoot_ped。'
+                     '空手自动补手枪，弹药耗尽自动补充。'
                      '支持 give_weapon 给你自己发枪并立即手持：动：[{"action":"give_weapon","weapon":"武器名","ammo":弹药}]，'
                      'weapon 必须是 WEAPON_* 枪械名，白名单以 context.weapon_help 为准（该字段缺失时不能使用），ammo 可省略默认250；'
+                     '重复下发同一把枪=补充弹药并装满弹匣，车内也能发枪；'
                      'ped.weapon 是你当前持有的枪名，null 表示未持枪，发其他枪会替换当前手持。'
                      '这是你自己的技能，不需要玩家给你枪；ped.weapon 为 null 时玩家让你拿枪或你要开火，先输出 give_weapon，不要回答自己没枪。'
                      '支持 heal 给玩家回血：动：[{"action":"heal"}] 回满生命，或 {"action":"heal","amount":点数} 指定量；'
@@ -261,20 +266,22 @@ def build_user_text(state: dict) -> tuple[str, bool]:
         # FiveM 等其它桥：武器/射击能力由游戏端 context 的 *_help 字段声明，
         # 旧版资源没有这些字段时不能提，避免 AI 声称发枪成功但游戏没执行。
         if context.get("weapon_help"):
-            lines.append('支持 give_weapon 给你自己发枪并立即手持：动：[{"action":"give_weapon","weapon":"武器名","ammo":弹药}]，'
+            lines.append('支持 give_weapon 给你自己发枪并立即手持，车内也能发：动：[{"action":"give_weapon","weapon":"武器名","ammo":弹药}]，'
                          'weapon 必须是 WEAPON_* 枪械名，白名单以 context.weapon_help 为准（该字段缺失时不能使用），ammo 可省略默认250；'
+                         '重复下发同一把枪=补充弹药；'
                          'ped.weapon 是你当前持有的枪名，null 表示未持枪，发其他枪会替换当前手持。'
                          '这是你自己的技能，不需要玩家给你枪；ped.weapon 为 null 时玩家让你拿枪或你要开火，先输出 give_weapon，不要回答自己没枪。')
         if context.get("shoot_help"):
-            lines.append('支持 shoot：徒步时优先射击玩家正在瞄准的目标，否则向60米内可见且正在与玩家或你战斗的最近敌对 ped 开火3秒，'
-                         '没有符合条件目标会拒绝，不会射玩家。'
-                         '可输出动：[{"action":"shoot"}]；stop停止，follow恢复跟随。以context.shoot_help存在为当前插件支持的依据，缺失时不能使用shoot。'
+            lines.append('支持 shoot：进入持续射击模式，只向60米内视线可见且正在与玩家或你战斗的最近敌对 ped 开火；'
+                         '徒步和乘车都行（车内扫射），找不到目标时待机继续找，stop/follow/goto等移动指令退出。'
+                         '可输出动：[{"action":"shoot"}]；以context.shoot_help存在为当前插件支持的依据，缺失时不能使用shoot。'
                          '空手直接 shoot 会自动补一把手枪；想要别的枪先 give_weapon。'
                          'ped.shooting是实际开火状态，发出动作不等于开火成功或命中，不编造击杀。')
         if context.get("shoot_ped_help"):
-            lines.append('支持 shoot_ped 对行人开枪：徒步时向60米内视线可见的最近行人开火3秒，不限交战状态；'
+            lines.append('支持 shoot_ped 对行人开枪：进入持续射击模式，向60米内视线可见的最近行人开火，不限交战状态；'
                          '优先打玩家正在瞄准的目标；不会打玩家、动物和尸体，但可能误伤任务 NPC、惊动路人触发通缉。'
-                         '可输出动：[{"action":"shoot_ped"}]；stop停止，follow恢复跟随。空手自动补手枪。')
+                         '找不到目标待机继续找，stop/follow退出。车内也能打。空手自动补手枪，弹药耗尽自动补充。'
+                         '可输出动：[{"action":"shoot_ped"}]。')
     return "\n".join(lines), need
 
 

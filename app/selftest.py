@@ -642,7 +642,7 @@ def main() -> None:
             "events": [{"type": "user_text", "text": "给我枪"}],
         })
         assert "give_weapon" in fivem_txt and '"action":"shoot"' in fivem_txt
-        assert "shoot_ped" in fivem_txt
+        assert "shoot_ped" in fivem_txt and "last_action" in fivem_txt
         bare_txt, _ = _aiped.build_user_text({
             "context": {"source": "fivem"},
             "events": [{"type": "user_text", "text": "hi"}],
