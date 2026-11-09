@@ -1006,6 +1006,7 @@ class BuddyApp:
                 "level": self._activity_level,
                 "next_at": ped_status["next_at"] if self._ai_buddy else None,
                 "wake_source": ped_status["source"],
+                "kills": ped_status.get("kills"),
             }
         active = self._ai_buddy and (self._auto_chat_on if game_online else self._idle_on)
         gap = round(self.cadence.gap)

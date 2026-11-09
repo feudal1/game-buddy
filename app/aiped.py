@@ -69,6 +69,7 @@ _story_last_text = ""
 _story_worker_started = False
 _manual_texts: list[tuple[str, str | None]] = []
 _last_user_at = time.monotonic()
+_last_ped_kills = None  # 游戏端上报的同伴击杀数（ped.kills）
 
 
 def queue_manual_text(text: str, image: str | None = None) -> bool:
@@ -88,7 +89,8 @@ def wake_status() -> dict | None:
         due = _next_auto_at or now
         return {"next_at": time.time() + max(0, due - now),
                 "gap_sec": round(max(0, _next_auto_at - _last_llm)),
-                "busy": _dialogue_lock.locked(), "source": _bridge_source}
+                "busy": _dialogue_lock.locked(), "source": _bridge_source,
+                "kills": _last_ped_kills}
 
 
 def current_source(max_age: float = 30.0) -> str | None:
@@ -230,6 +232,8 @@ def build_user_text(state: dict) -> tuple[str, bool]:
     lines.append(COMMAND_DOC)
     lines.append('context.last_action 是你最近一次动作的执行结果（ok/detail），据此如实回复成功或失败原因；'
                  '它只反映最近一次指令，之后以最新状态为准。')
+    lines.append('ped.kills 是你已击杀目标的计数（游戏端统计）；字段缺失时不要编造击杀数，'
+                 'ped.shooting 只是开火状态，开火不等于击杀。')
     if (state.get("context") or {}).get("source") == "gta5-story":
         lines.append("这是 GTA5 故事模式。剧情信息来自附带截图中可读出的字幕和任务提示；context.mission 只表示任务状态，不能据此猜任务内容。")
         with _lock:
@@ -294,7 +298,7 @@ def handle_state(buddy, state: dict) -> dict:
 
 def _handle_state_locked(buddy, state: dict) -> dict:
     """一轮 aiped 对话：节流判定 → BuddyBrain → 抽指令 → 字幕+朗读 → 回包。"""
-    global _last_llm, _last_state_at, _next_auto_at, _bridge_source, _bridge_source_at, _story_last_text, _last_user_at
+    global _last_llm, _last_state_at, _next_auto_at, _bridge_source, _bridge_source_at, _story_last_text, _last_user_at, _last_ped_kills
     with _lock:
         _last_state_at = time.monotonic()
         previous_source = _bridge_source
@@ -304,6 +308,8 @@ def _handle_state_locked(buddy, state: dict) -> dict:
             _story_last_text = ""
         _bridge_source_at = _last_state_at
         source = _bridge_source
+        kills = (state.get("ped") or {}).get("kills")
+        _last_ped_kills = kills if isinstance(kills, int) and not isinstance(kills, bool) else None
         pending = list(_manual_texts)
         _manual_texts.clear()
     # Record native F9 messages; hotkey messages were recorded by the input window.

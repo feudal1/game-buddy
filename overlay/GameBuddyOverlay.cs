@@ -46,6 +46,7 @@ namespace GameBuddyOverlay
         public bool GameOnline;
         public bool Busy;           // 上一轮唤醒正在处理
         public double? NextAt;      // 下次到点 epoch 秒；null = 当前不会主动看
+        public int? Kills;          // 同伴击杀数（aiped ped.kills 透传）；null = 不显示第二行
     }
 
     public class OverlayForm : Form
@@ -63,6 +64,8 @@ namespace GameBuddyOverlay
         DateTime _lastReachable = DateTime.UtcNow;
         string _text = "";
         Color _color = Color.FromArgb(122, 122, 122);
+        string _kills = null;
+        Color _killsColor = Color.FromArgb(240, 120, 120);
 
         public OverlayForm()
         {
@@ -152,6 +155,11 @@ namespace GameBuddyOverlay
                     try { st.NextAt = Convert.ToDouble(map["next_at"]); }
                     catch { st.NextAt = null; }
                 }
+                if (map.ContainsKey("kills") && map["kills"] != null)
+                {
+                    try { st.Kills = Convert.ToInt32(map["kills"]); }
+                    catch { st.Kills = null; }
+                }
                 return st;
             }
             catch { return st; }
@@ -216,9 +224,11 @@ namespace GameBuddyOverlay
                 text = "AI陪玩 " + (r / 60) + ":" + (r % 60).ToString("00");
                 color = remain <= 30 ? Color.FromArgb(240, 200, 120) : Color.FromArgb(126, 231, 135);
             }
-            if (text == _text && color == _color) return;
+            string killsText = s.Kills.HasValue ? "击杀 " + s.Kills.Value : null;
+            if (text == _text && color == _color && killsText == _kills) return;
             _text = text;
             _color = color;
+            _kills = killsText;
             Bounds = PreferredBounds();
             Invalidate();
         }
@@ -237,6 +247,12 @@ namespace GameBuddyOverlay
             Size ts = TextRenderer.MeasureText("AI陪玩 --:--", Font);
             int w = ts.Width + pad.Width * 2;
             int h = ts.Height + pad.Height * 2;
+            if (_kills != null)
+            {
+                Size ks = TextRenderer.MeasureText(_kills, Font);
+                if (ks.Width + pad.Width * 2 > w) w = ks.Width + pad.Width * 2;
+                h += (int)Math.Round(2 * scale) + ks.Height;
+            }
             Rectangle b = PrimaryBounds();
             int margin = (int)Math.Round(8 * scale);
             return new Rectangle(b.Right - w - margin, b.Top + margin, w, h);
@@ -263,8 +279,20 @@ namespace GameBuddyOverlay
             {
                 e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
                 e.Graphics.FillPath(brush, path);
-                TextRenderer.DrawText(e.Graphics, _text, Font, r, _color, Color.Transparent,
-                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+                Size l1 = TextRenderer.MeasureText(_text, Font);
+                Size l2 = _kills != null ? TextRenderer.MeasureText(_kills, Font) : Size.Empty;
+                int gap = (int)Math.Round(2 * DpiScale());
+                int total = l1.Height + (l2.Height > 0 ? gap + l2.Height : 0);
+                int y = r.Top + Math.Max(0, (r.Height - total) / 2);
+                TextRenderer.DrawText(e.Graphics, _text, Font,
+                    new Rectangle(r.Left, y, r.Width, l1.Height), _color, Color.Transparent,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.Top | TextFormatFlags.SingleLine);
+                if (_kills != null)
+                {
+                    TextRenderer.DrawText(e.Graphics, _kills, Font,
+                        new Rectangle(r.Left, y + l1.Height + gap, r.Width, l2.Height), _killsColor, Color.Transparent,
+                        TextFormatFlags.HorizontalCenter | TextFormatFlags.Top | TextFormatFlags.SingleLine);
+                }
             }
         }
 
