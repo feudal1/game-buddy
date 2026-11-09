@@ -1333,6 +1333,13 @@ class BuddyApp:
                 # 任务栏「活跃度」弹窗：{"cmd":"activity","level":"high|medium|low"}（旧 auto 按中挡）
                 self._set_activity_level(str(msg.get("level", "")))
                 continue
+            if cmd == "tell":
+                # 外部事件交给 AI 组织语言：{"cmd":"tell","text":"事件描述"}
+                # 与用户手动输入同一路（→ BuddyBrain/ZCode → 回复字幕+朗读）。
+                tell_text = str(msg.get("text") or "")
+                if tell_text:
+                    self.jobs.put(("manual", tell_text))
+                continue
             if cmd == "say":
                 # 外部系统播报：{"cmd":"say","text":"中文字幕","ja":"日语朗读","seconds":N}
                 # 与 AI 回复同一路径：字幕等语音读完才收起，ja 为空则定时收起。
