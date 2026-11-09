@@ -251,6 +251,18 @@ def build_user_text(state: dict) -> tuple[str, bool]:
                      '同伴会找玩家45米内驾驶位空闲的普通车开过去，到达或超时后下车；'
                      '以 context.drive_help 存在为当前插件支持的依据，缺失时不能使用 drive。'
                      '动作执行后以随后状态为准，不要提前声称瞬移或到达成功。')
+    else:
+        # FiveM 等其它桥：武器/射击能力由游戏端 context 的 *_help 字段声明，
+        # 旧版资源没有这些字段时不能提，避免 AI 声称发枪成功但游戏没执行。
+        if context.get("weapon_help"):
+            lines.append('支持 give_weapon 给你自己发枪并立即手持：动：[{"action":"give_weapon","weapon":"武器名","ammo":弹药}]，'
+                         'weapon 必须是 WEAPON_* 枪械名，白名单以 context.weapon_help 为准（该字段缺失时不能使用），ammo 可省略默认250；'
+                         'ped.weapon 是你当前持有的枪名，null 表示未持枪，发其他枪会替换当前手持。')
+        if context.get("shoot_help"):
+            lines.append('支持 shoot：徒步时优先射击玩家正在瞄准的目标，否则向60米内可见且正在与玩家或你战斗的最近敌对 ped 开火3秒，'
+                         '没有符合条件目标会拒绝，不会射玩家。'
+                         '可输出动：[{"action":"shoot"}]；stop停止，follow恢复跟随。以context.shoot_help存在为当前插件支持的依据，缺失时不能使用shoot。'
+                         'ped.shooting是实际开火状态，发出动作不等于开火成功或命中，不编造击杀。')
     return "\n".join(lines), need
 
 

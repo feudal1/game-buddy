@@ -636,6 +636,16 @@ def main() -> None:
             "events": [{"type": "user_text", "text": "刚才发生了什么"}],
         })
         assert "Franklin: Let's go." in flow_text
+        fivem_txt, _ = _aiped.build_user_text({
+            "context": {"source": "fivem", "weapon_help": "x", "shoot_help": "y"},
+            "events": [{"type": "user_text", "text": "给我枪"}],
+        })
+        assert "give_weapon" in fivem_txt and '"action":"shoot"' in fivem_txt
+        bare_txt, _ = _aiped.build_user_text({
+            "context": {"source": "fivem"},
+            "events": [{"type": "user_text", "text": "hi"}],
+        })
+        assert "give_weapon" not in bare_txt and "shoot_help" not in bare_txt
         _aiped._last_llm = time.monotonic()  # 模拟 handle_state 刚成功对话过
         _, need = _aiped.build_user_text({"events": []})
         assert not need, "刚说过话，无事件不应触发"
