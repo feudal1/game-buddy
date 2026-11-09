@@ -240,6 +240,10 @@ def build_user_text(state: dict) -> tuple[str, bool]:
                      '可输出动：[{"action":"shoot"}]；stop停止，follow恢复跟随。以context.shoot_help存在为当前插件支持的依据，缺失时不能使用shoot。'
                      '空手直接 shoot 会自动补一把手枪；想要别的枪先 give_weapon。'
                      'ped.shooting是实际开火状态，发出动作不等于开火成功或命中，不编造击杀。'
+                     '支持 shoot_ped 对行人开枪：徒步时向60米内视线可见的最近行人开火3秒，不限交战状态；'
+                     '玩家用枪瞄准某个行人时优先打他。不会打玩家、动物和尸体，但可能误伤任务 NPC、惊动路人触发通缉；'
+                     '无目标则拒绝。以 context.shoot_ped_help 存在为当前插件支持的依据，缺失时不能使用 shoot_ped。'
+                     '空手自动补手枪。stop停止，follow恢复跟随。'
                      '支持 give_weapon 给你自己发枪并立即手持：动：[{"action":"give_weapon","weapon":"武器名","ammo":弹药}]，'
                      'weapon 必须是 WEAPON_* 枪械名，白名单以 context.weapon_help 为准（该字段缺失时不能使用），ammo 可省略默认250；'
                      'ped.weapon 是你当前持有的枪名，null 表示未持枪，发其他枪会替换当前手持。'
@@ -267,6 +271,10 @@ def build_user_text(state: dict) -> tuple[str, bool]:
                          '可输出动：[{"action":"shoot"}]；stop停止，follow恢复跟随。以context.shoot_help存在为当前插件支持的依据，缺失时不能使用shoot。'
                          '空手直接 shoot 会自动补一把手枪；想要别的枪先 give_weapon。'
                          'ped.shooting是实际开火状态，发出动作不等于开火成功或命中，不编造击杀。')
+        if context.get("shoot_ped_help"):
+            lines.append('支持 shoot_ped 对行人开枪：徒步时向60米内视线可见的最近行人开火3秒，不限交战状态；'
+                         '优先打玩家正在瞄准的目标；不会打玩家、动物和尸体，但可能误伤任务 NPC、惊动路人触发通缉。'
+                         '可输出动：[{"action":"shoot_ped"}]；stop停止，follow恢复跟随。空手自动补手枪。')
     return "\n".join(lines), need
 
 
