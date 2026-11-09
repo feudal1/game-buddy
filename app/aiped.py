@@ -238,10 +238,12 @@ def build_user_text(state: dict) -> tuple[str, bool]:
         lines.append('故事模式还支持 recall/teleport（把你瞬移到玩家身边，缺失时重新生成）。'
                      '支持shoot：徒步时向60米内可见且正在与玩家或你战斗的最近敌人开火3秒，没有符合条件目标会拒绝。'
                      '可输出动：[{"action":"shoot"}]；stop停止，follow恢复跟随。以context.shoot_help存在为当前插件支持的依据，缺失时不能使用shoot。'
+                     '空手直接 shoot 会自动补一把手枪；想要别的枪先 give_weapon。'
                      'ped.shooting是实际开火状态，发出动作不等于开火成功或命中，不编造击杀。'
                      '支持 give_weapon 给你自己发枪并立即手持：动：[{"action":"give_weapon","weapon":"武器名","ammo":弹药}]，'
                      'weapon 必须是 WEAPON_* 枪械名，白名单以 context.weapon_help 为准（该字段缺失时不能使用），ammo 可省略默认250；'
                      'ped.weapon 是你当前持有的枪名，null 表示未持枪，发其他枪会替换当前手持。'
+                     '这是你自己的技能，不需要玩家给你枪；ped.weapon 为 null 时玩家让你拿枪或你要开火，先输出 give_weapon，不要回答自己没枪。'
                      '支持 heal 给玩家回血：动：[{"action":"heal"}] 回满生命，或 {"action":"heal","amount":点数} 指定量；'
                      '以 context.heal_help 存在为当前插件支持的依据，缺失时不能使用；玩家死亡或过场时不可用。'
                      '玩家说你掉了、过来、瞬移/传送到我身边或车上、跟我来、把自己拉出来，或你需要脱困时，可输出动：[{"action":"recall"}]。'
@@ -257,11 +259,13 @@ def build_user_text(state: dict) -> tuple[str, bool]:
         if context.get("weapon_help"):
             lines.append('支持 give_weapon 给你自己发枪并立即手持：动：[{"action":"give_weapon","weapon":"武器名","ammo":弹药}]，'
                          'weapon 必须是 WEAPON_* 枪械名，白名单以 context.weapon_help 为准（该字段缺失时不能使用），ammo 可省略默认250；'
-                         'ped.weapon 是你当前持有的枪名，null 表示未持枪，发其他枪会替换当前手持。')
+                         'ped.weapon 是你当前持有的枪名，null 表示未持枪，发其他枪会替换当前手持。'
+                         '这是你自己的技能，不需要玩家给你枪；ped.weapon 为 null 时玩家让你拿枪或你要开火，先输出 give_weapon，不要回答自己没枪。')
         if context.get("shoot_help"):
             lines.append('支持 shoot：徒步时优先射击玩家正在瞄准的目标，否则向60米内可见且正在与玩家或你战斗的最近敌对 ped 开火3秒，'
                          '没有符合条件目标会拒绝，不会射玩家。'
                          '可输出动：[{"action":"shoot"}]；stop停止，follow恢复跟随。以context.shoot_help存在为当前插件支持的依据，缺失时不能使用shoot。'
+                         '空手直接 shoot 会自动补一把手枪；想要别的枪先 give_weapon。'
                          'ped.shooting是实际开火状态，发出动作不等于开火成功或命中，不编造击杀。')
     return "\n".join(lines), need
 
