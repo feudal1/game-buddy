@@ -669,6 +669,9 @@ def main() -> None:
         assert _aiped.build_user_text({"events": [{"type": "user_text", "text": "上车"}]})[1]
         _aiped._next_auto_at = time.monotonic() - 1
         assert _aiped.build_user_text({"events": []})[1]
+        veh_txt, veh_need = _aiped.build_user_text(
+            {"events": [{"type": "board_vehicle", "who": "you", "vehicle": "BUFFALO"}]})
+        assert veh_need and "BUFFALO" in veh_txt and "上车" in veh_txt, (veh_need, veh_txt)
         _aiped._next_auto_at = 0.0
 
         class _FakeAipedBrain:

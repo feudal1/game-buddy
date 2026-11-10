@@ -201,28 +201,36 @@ def build_user_text(state: dict) -> tuple[str, bool]:
     with _lock:
         has_user = any(e.get("type") == "user_text" for e in events)
         has_damage = any(e.get("type") in ("damage", "ped_down") for e in events)
+        has_vehicle = any(e.get("type") == "board_vehicle" for e in events)
         auto_due = _next_auto_at if _next_auto_at else _last_llm + AUTO_TICK_SEC
         context = state.get("context") or {}
         cutscene = context.get("source") == "gta5-story" and context.get("cutscene")
         need = (
             has_user
             or (not cutscene and has_damage and now - _last_llm >= DAMAGE_COOLDOWN_SEC)
-            or (not cutscene and not has_user and not has_damage and now >= auto_due)
+            or (not cutscene and has_vehicle)
+            or (not cutscene and not has_user and not has_damage and not has_vehicle and now >= auto_due)
         )
     lines: list[str] = []
     if has_user:
         texts = [str(e.get("text") or "").strip()
                  for e in events if e.get("type") == "user_text"]
         lines.append("玩家在游戏里对你说：" + " / ".join(t for t in texts if t))
-    elif has_damage:
-        hurt_ped = any(e.get("who") == "ped" for e in events if e.get("type") == "damage")
-        down = any(e.get("type") == "ped_down" for e in events)
-        who = "你(游戏人物)倒下了" if down else (
-            "你(游戏人物)被打" if hurt_ped else "玩家被打")
-        amount = max((int(e.get("amount") or 0) for e in events
-                      if e.get("type") == "damage"), default=0)
-        lines.append(f"[事件] {who}" + (f"，掉了 {amount} 血" if amount else "") +
-                     "，反应一句并考虑行动")
+    elif has_damage or has_vehicle:
+        notes = []
+        if has_damage:
+            hurt_ped = any(e.get("who") == "ped" for e in events if e.get("type") == "damage")
+            down = any(e.get("type") == "ped_down" for e in events)
+            who = "你(游戏人物)倒下了" if down else (
+                "你(游戏人物)被打" if hurt_ped else "玩家被打")
+            amount = max((int(e.get("amount") or 0) for e in events
+                          if e.get("type") == "damage"), default=0)
+            notes.append(f"{who}" + (f"，掉了 {amount} 血" if amount else ""))
+        if has_vehicle:
+            veh = next((str(e.get("vehicle") or "").strip() for e in events
+                        if e.get("type") == "board_vehicle"), "")
+            notes.append(f"玩家上车了（{veh}）" if veh else "玩家上车了")
+        lines.append("[事件] " + "；".join(notes) + "，反应一句并考虑行动")
     elif need:
         if (state.get("context") or {}).get("source") == "gta5-story":
             lines.append("（观察当前游戏画面并读取可见字幕/任务提示；有值得一提的新剧情才简短点评，否则自然聊当前局势）")
