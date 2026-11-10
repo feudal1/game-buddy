@@ -44,7 +44,9 @@ namespace GameBuddyOverlay
         public bool Online;
         public bool AiBuddy = true; // AI陪玩总开关
         public bool GameOnline;
-        public bool Busy;           // 上一轮唤醒正在处理
+        public bool Busy;           // 上一轮唤醒正在处理 / AI 正在生成回复
+        public bool Speaking;       // AI 字幕正在显示（说话中）
+        public string Model;        // 当前/最近回复的模型标签（8797 model 字段）
         public double? NextAt;      // 下次到点 epoch 秒；null = 当前不会主动看
         public int? Kills;          // 同伴击杀数（aiped ped.kills 透传）；null = 不显示第二行
     }
@@ -150,6 +152,9 @@ namespace GameBuddyOverlay
                 if (map.ContainsKey("ai_buddy")) st.AiBuddy = !(map["ai_buddy"] is bool && !(bool)map["ai_buddy"]);
                 if (map.ContainsKey("game_online")) st.GameOnline = map["game_online"] is bool && (bool)map["game_online"];
                 if (map.ContainsKey("busy")) st.Busy = map["busy"] is bool && (bool)map["busy"];
+                if (map.ContainsKey("speaking")) st.Speaking = map["speaking"] is bool && (bool)map["speaking"];
+                if (map.ContainsKey("model") && map["model"] != null)
+                    st.Model = Convert.ToString(map["model"]);
                 if (map.ContainsKey("next_at") && map["next_at"] != null)
                 {
                     try { st.NextAt = Convert.ToDouble(map["next_at"]); }
@@ -206,9 +211,11 @@ namespace GameBuddyOverlay
             if (s == null) return;
             string text;
             Color color;
-            if (s.Busy)
+            if (s.Busy || s.Speaking)
             {
-                text = "AI陪玩 …";
+                // 说话/思考中：能拿到模型名就显示（如 zcode/glm-5.3-flash、SWE、glm-5.3-flash）
+                string model = s.Model ?? "";
+                text = model.Length > 0 ? "AI陪玩 " + model : "AI陪玩 …";
                 color = Color.FromArgb(240, 200, 120);
             }
             else if (s.NextAt == null)
@@ -244,7 +251,9 @@ namespace GameBuddyOverlay
         {
             float scale = DpiScale();
             Size pad = new Size((int)Math.Round(10 * scale), (int)Math.Round(4 * scale));
-            Size ts = TextRenderer.MeasureText("AI陪玩 --:--", Font);
+            // 宽度跟实际文案走：模型名会让「AI陪玩 xxx」比倒计时长
+            string probe = string.IsNullOrEmpty(_text) ? "AI陪玩 --:--" : _text;
+            Size ts = TextRenderer.MeasureText(probe, Font);
             int w = ts.Width + pad.Width * 2;
             int h = ts.Height + pad.Height * 2;
             if (_kills != null)

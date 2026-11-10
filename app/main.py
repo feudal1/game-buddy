@@ -173,6 +173,13 @@ class BuddyApp:
         self._drag_xy = None
         self._sub_seq = 0
         self._cur_sub_id: int | None = None
+        # 「正在说话」跟踪：AI 字幕显示期间 _speech_active=True，模型名随字幕走；
+        # _last_model 记最近一次回复的模型（思考期/字幕间隙兜底展示）
+        self._speech_active = False
+        self._speech_model: str | None = None
+        self._speech_sub: int | None = None
+        self._last_model = ""
+        self._ai_busy = 0  # 正在生成回复的调用数（字幕出来前的思考期也算忙）
 
         self.canvas.bind("<ButtonPress-1>", self._on_drag_start)
         self.canvas.bind("<B1-Motion>", self._on_drag_move)
@@ -391,6 +398,11 @@ class BuddyApp:
         self.root.lift()
 
         self._cur_sub_id = sub_id
+        if sub_id is None:
+            # 通知/「我：」截图等非 AI 台词盖住画面 → 不再算正在说话
+            self._speech_active = False
+            self._speech_model = None
+            self._speech_sub = None
         if self._hide_job:
             self.root.after_cancel(self._hide_job)
             self._hide_job = None
@@ -417,6 +429,9 @@ class BuddyApp:
     def hide_subtitle(self) -> None:
         self.root.withdraw()
         self._hide_job = None
+        self._speech_active = False
+        self._speech_model = None
+        self._speech_sub = None
 
     def _on_drag_start(self, e) -> None:
         self._drag_xy = (e.x_root - self.root.winfo_x(), e.y_root - self.root.winfo_y())
@@ -995,11 +1010,17 @@ class BuddyApp:
         from aiped import wake_status
 
         ped_status = wake_status()
+        speech = {
+            "speaking": bool(self._speech_active),
+            "model": self._speech_model or self._last_model or "",
+        }
         if ped_status is not None:
             gap = ped_status["gap_sec"]
             return {
                 "ai_buddy": self._ai_buddy, "game_online": True,
-                "busy": ped_status["busy"], "patrol_enabled": True,
+                "busy": ped_status["busy"] or self._ai_busy > 0,
+                **speech,
+                "patrol_enabled": True,
                 "idle_enabled": self._idle_on, "gap_sec": gap,
                 "activity": ("off" if not self._ai_buddy else
                              "high" if gap <= 300 else "medium" if gap <= 2400 else "low"),
@@ -1021,7 +1042,8 @@ class BuddyApp:
         return {
             "ai_buddy": self._ai_buddy,
             "game_online": game_online,
-            "busy": self._idle_busy,
+            "busy": self._idle_busy or self._ai_busy > 0,
+            **speech,
             "patrol_enabled": self._auto_chat_on,
             "idle_enabled": self._idle_on,
             "gap_sec": gap,
@@ -1059,8 +1081,10 @@ class BuddyApp:
         调统一节奏；游戏里巡视 adaptive=False，调频靠这轮间隔里用户有没有说话（_patrol_once 喂）。
         """
         try:
+            self._ai_busy += 1
             self._autochat_call_inner(text, img, label, extra_imgs, adaptive, record_presence)
         finally:
+            self._ai_busy -= 1
             if label == IDLE_CAM_LABEL:
                 self._idle_busy = False  # 回复到了（或失败了）这一轮才算完
 
@@ -1068,13 +1092,16 @@ class BuddyApp:
                              extra_imgs: list[str] | None, adaptive: bool,
                              record_presence: bool) -> None:
         images = ([img] if img else []) + list(extra_imgs or [])
+        model_label = ""
         try:
             reply = self.glm.chat(text, images or None)
+            model_label = self.glm.last_model
         except AIOnlineError as e:
             # GLM 直连（含 fallback_api 备用）不行 → chat-proxy 供应商回退链兜底
             #（服务端按序试 zcode→默认视觉→provider_config 各家，OpenRouter 免费模型动态识别且带图只挑视觉款）
             try:
                 reply = self.brain.vision_once(text, images)
+                model_label = self.brain.last_model_label
                 log(f"巡视改走 chat-proxy 回退链成功（GLM 直连失败: {str(e)[:120]}）")
             except AIOnlineError as e2:
                 log(f"自动巡视失败: {e}；chat-proxy 兜底也失败: {e2}")
@@ -1091,8 +1118,10 @@ class BuddyApp:
         zh, ja = split_reply(reply)
         self._sub_seq += 1
         sub_id = self._sub_seq
+        if model_label:
+            self._last_model = model_label
         self.ui.put(("text", {"text": zh, "sub_id": sub_id,
-                              "wait_voice": bool(ja)}))
+                              "wait_voice": bool(ja), "model": model_label}))
         self.speak_q.put((sub_id, ja))
         # 落盘到陪玩记录页
         try:
@@ -1219,13 +1248,17 @@ class BuddyApp:
                     "（用户此刻正在玩上面这个游戏，回答时结合战况/截图，口语一点。"
                     "需要更多数据可以用 gamebuddy MCP 的 game_state / recent_shots 工具查）"
                 )
-            reply = run_zcode(
-                prompt,
-                images=images,
-                cwd=zc.get("cwd", DEFAULT_CWD),
-                cli=zc.get("cli", DEFAULT_CLI),
-                timeout_sec=int(zc.get("timeout_sec", 600)),
-            )
+            self._ai_busy += 1
+            try:
+                reply = run_zcode(
+                    prompt,
+                    images=images,
+                    cwd=zc.get("cwd", DEFAULT_CWD),
+                    cli=zc.get("cli", DEFAULT_CLI),
+                    timeout_sec=int(zc.get("timeout_sec", 600)),
+                )
+            finally:
+                self._ai_busy -= 1
         except ImportError as e:
             self.ui.put(("notice", f"（zcode_cli 模块缺失: {e}）"))
             return
@@ -1238,10 +1271,12 @@ class BuddyApp:
                        images=images, requeue_on_fail=False)
             return
         log(f"ZCode 回复全文:\n{reply}")
+        self._last_model = "ZCode"
         display = reply if len(reply) <= 400 else reply[:400] + " …（全文见 game_buddy.log）"
         self._sub_seq += 1
         self.ui.put(("text", {"text": f"ZCode：{display}",
-                              "sub_id": self._sub_seq, "wait_voice": False}))
+                              "sub_id": self._sub_seq, "wait_voice": False,
+                              "model": "ZCode"}))
 
     def _swe_call(self, text: str) -> None:
         """唤起 → 全新 Devin(SWE) 会话（devin.exe -p），回复上字幕；不朗读。
@@ -1270,13 +1305,17 @@ class BuddyApp:
                     "（用户此刻正在玩上面这个游戏，回答时结合战况，口语一点。"
                     "需要更多数据可以用 gamebuddy MCP 的 game_state / recent_shots 工具查）"
                 )
-            reply = run_swe(
-                prompt,
-                cwd=sc.get("cwd", DEFAULT_CWD),
-                cli=sc.get("cli", DEFAULT_CLI),
-                model=sc.get("model", DEFAULT_MODEL),
-                timeout_sec=int(sc.get("timeout_sec", 600)),
-            )
+            self._ai_busy += 1
+            try:
+                reply = run_swe(
+                    prompt,
+                    cwd=sc.get("cwd", DEFAULT_CWD),
+                    cli=sc.get("cli", DEFAULT_CLI),
+                    model=sc.get("model", DEFAULT_MODEL),
+                    timeout_sec=int(sc.get("timeout_sec", 600)),
+                )
+            finally:
+                self._ai_busy -= 1
         except ImportError as e:
             self.ui.put(("notice", f"（swe_cli 模块缺失: {e}）"))
             return
@@ -1286,10 +1325,12 @@ class BuddyApp:
             self._call(f"（用户说）{text}", manual=True, requeue_on_fail=False)
             return
         log(f"SWE 回复全文:\n{reply}")
+        self._last_model = "SWE"
         display = reply if len(reply) <= 400 else reply[:400] + " …（全文见 game_buddy.log）"
         self._sub_seq += 1
         self.ui.put(("text", {"text": f"SWE：{display}",
-                              "sub_id": self._sub_seq, "wait_voice": False}))
+                              "sub_id": self._sub_seq, "wait_voice": False,
+                              "model": "SWE"}))
 
     def _loop_prompt(self) -> str:
         if self.pending_events:
@@ -1314,6 +1355,7 @@ class BuddyApp:
     def _call(self, text: str, manual: bool,
               images: list[str] | None = None, requeue_on_fail: bool = False) -> None:
         try:
+            self._ai_busy += 1
             reply = self.brain.chat(text, self._snapshot(), images=images)
         except AIOnlineError as e:
             log(f"AI 离线: {e}")
@@ -1324,6 +1366,8 @@ class BuddyApp:
                 self.pending_events.append(text)
                 self.last_auto = time.time()  # 走 auto 节流，稍后再试
             return
+        finally:
+            self._ai_busy -= 1
         self.ai_offline_shown = False
         reply, music_cmd = extract_music_cmd(reply)
         if music_cmd:
@@ -1334,9 +1378,12 @@ class BuddyApp:
         zh, ja = split_reply(reply)
         self._sub_seq += 1
         sub_id = self._sub_seq
+        model_label = self.brain.last_model_label
+        if model_label:
+            self._last_model = model_label
         # 字幕=中文，语音=日语（天津风）；字幕等语音读完才关
         self.ui.put(("text", {"text": zh, "sub_id": sub_id,
-                              "wait_voice": bool(ja)}))
+                              "wait_voice": bool(ja), "model": model_label}))
         self.speak_q.put((sub_id, ja))
 
     # ---------------- TTS 线程：读完才算完 ----------------
@@ -1427,6 +1474,13 @@ class BuddyApp:
                     info = payload if isinstance(payload, dict) else {"text": str(payload)}
                     self._append_chat_history("AI", info.get("text", ""),
                                               source=info.get("source"))
+                    sub_id = info.get("sub_id")
+                    self._speech_sub = sub_id
+                    self._speech_active = bool(sub_id)
+                    model = str(info.get("model") or "").strip()
+                    self._speech_model = model or None
+                    if model:
+                        self._last_model = model
                     self.show_subtitle(
                         info.get("text", ""),
                         seconds=info.get("seconds"),

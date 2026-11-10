@@ -201,7 +201,7 @@ def build_user_text(state: dict) -> tuple[str, bool]:
     with _lock:
         has_user = any(e.get("type") == "user_text" for e in events)
         has_damage = any(e.get("type") in ("damage", "ped_down") for e in events)
-        has_vehicle = any(e.get("type") == "board_vehicle" for e in events)
+        has_vehicle = any(e.get("type") in ("board_vehicle", "exit_vehicle") for e in events)
         auto_due = _next_auto_at if _next_auto_at else _last_llm + AUTO_TICK_SEC
         context = state.get("context") or {}
         cutscene = context.get("source") == "gta5-story" and context.get("cutscene")
@@ -227,9 +227,14 @@ def build_user_text(state: dict) -> tuple[str, bool]:
                           if e.get("type") == "damage"), default=0)
             notes.append(f"{who}" + (f"，掉了 {amount} 血" if amount else ""))
         if has_vehicle:
-            veh = next((str(e.get("vehicle") or "").strip() for e in events
-                        if e.get("type") == "board_vehicle"), "")
-            notes.append(f"玩家上车了（{veh}）" if veh else "玩家上车了")
+            boards = [e for e in events if e.get("type") == "board_vehicle"]
+            exits = [e for e in events if e.get("type") == "exit_vehicle"]
+            if boards:
+                veh = str(boards[-1].get("vehicle") or "").strip()
+                notes.append(f"玩家上车了（{veh}）" if veh else "玩家上车了")
+            if exits:
+                veh = str(exits[-1].get("vehicle") or "").strip()
+                notes.append(f"玩家下车了（{veh}）" if veh else "玩家下车了")
         lines.append("[事件] " + "；".join(notes) + "，反应一句并考虑行动")
     elif need:
         if (state.get("context") or {}).get("source") == "gta5-story":
@@ -398,7 +403,8 @@ def _handle_state_locked(buddy, state: dict) -> dict:
         return {"say": "", "commands": commands}
     sub_id = next(_sub_ids)
     buddy.ui.put(("text", {"text": zh, "sub_id": sub_id, "wait_voice": bool(ja),
-                           "source": source}))
+                           "source": source,
+                           "model": getattr(buddy.brain, "last_model_label", "") or ""}))
     if ja:
         buddy.speak_q.put((sub_id, ja))
     _log(f"aiped: {zh}  动作={commands or '无'} 下次等待={wait}s")

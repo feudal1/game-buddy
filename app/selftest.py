@@ -672,11 +672,15 @@ def main() -> None:
         veh_txt, veh_need = _aiped.build_user_text(
             {"events": [{"type": "board_vehicle", "who": "you", "vehicle": "BUFFALO"}]})
         assert veh_need and "BUFFALO" in veh_txt and "上车" in veh_txt, (veh_need, veh_txt)
+        exit_txt, exit_need = _aiped.build_user_text(
+            {"events": [{"type": "exit_vehicle", "who": "you", "vehicle": "BUFFALO"}]})
+        assert exit_need and "BUFFALO" in exit_txt and "下车" in exit_txt, (exit_need, exit_txt)
         _aiped._next_auto_at = 0.0
 
         class _FakeAipedBrain:
             def __init__(self):
                 self.calls = 0
+                self.last_model_label = "fake-model"
 
             def chat(self, t, images=None):
                 self.calls += 1
@@ -722,6 +726,7 @@ def main() -> None:
                               ("chat_user", {"text": "跟我走", "source": "gta5-story"}))
         sub = fb.ui.get_nowait()
         assert sub[0] == "text" and sub[1]["text"] == "收到啦，跟着你", sub
+        assert sub[1].get("model") == "fake-model", sub  # 模型名随字幕透出给 8797/overlay
         assert fb.speak_q.get_nowait() == (sub[1]["sub_id"], "ついていく")
         resp2 = _aiped_post(b'{"events": []}')
         assert resp2 == {"say": "", "commands": []}, resp2

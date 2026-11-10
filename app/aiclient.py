@@ -196,6 +196,9 @@ class BuddyBrain:
         self.reset_sec = reset_minutes * 60
         self.history: list[dict] = []
         self._epoch = time.monotonic()
+        # 最近一次回复实际走的上游（chat-proxy 回包 model 字段，如 zcode/glm-5.3-flash、
+        # rab/glm-5.2、default/deepseek-chat）；旧版 chat-proxy 没这字段时退回 provider 名
+        self.last_model_label = provider
 
     def _maybe_reset(self) -> None:
         if time.monotonic() - self._epoch >= self.reset_sec:
@@ -292,6 +295,9 @@ class BuddyBrain:
         reply = (data.get("reply") or "").strip()
         if not reply:
             raise AIOnlineError(f"chat-proxy 回复为空: {str(data)[:200]}")
+        model = str(data.get("model") or "").strip()
+        if model:
+            self.last_model_label = model
         return reply
 
     def vision_once(self, text: str, images: list[str]) -> str:
