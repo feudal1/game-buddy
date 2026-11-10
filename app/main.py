@@ -488,11 +488,15 @@ class BuddyApp:
         self.win.deiconify()
         self.win.attributes("-topmost", True)
         self.win.lift()
+        self.win.update_idletasks()
         if self._wake_job:
             self.root.after_cancel(self._wake_job)
             self._wake_job = None
         self._update_wake_label()
+        self.win.focus_force()
         self.entry.focus_force()
+        # 窗口刚映射时 focus_force 可能落空，50ms 后再补一次
+        self.root.after(50, lambda: self.entry.focus_force())
 
     def _update_wake_label(self) -> None:
         """Show the live game companion wake time while the chat window is open."""
