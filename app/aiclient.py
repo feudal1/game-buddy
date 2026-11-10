@@ -189,7 +189,7 @@ class DirectGLM:
 
 class BuddyBrain:
     def __init__(self, chat_url: str, persona: str, reset_minutes: int = 60,
-                 provider: str = "zcode"):
+                 provider: str = "free"):
         self.chat_url = chat_url
         self.persona = persona
         self.provider = provider
@@ -276,7 +276,8 @@ class BuddyBrain:
                 "disableTools": True,
                 "chatSessionKey": "game-buddy",
                 "reasoning_effort": "none",
-                # 模型路由：zcode → 智谱 GLM-5.3-Flash（key 在工作助手设置页填）
+                # 模型路由：free = 免费模型优先（chat-proxy :free 上游打头，不走 zcode/GLM）；
+                # zcode = 智谱 GLM-5.3-Flash（key 在工作助手设置页填）
                 "provider": self.provider,
             },
             ensure_ascii=False,

@@ -151,7 +151,7 @@ class BuddyApp:
             self.cfg["chat_url"],
             self.cfg["persona"],
             self.cfg["context_reset_minutes"],
-            provider=self.cfg.get("ai_provider", "zcode"),
+            provider=self.cfg.get("ai_provider", "free"),
         )
         self.speaker = Speaker(self.cfg.get("tts", {}))
 

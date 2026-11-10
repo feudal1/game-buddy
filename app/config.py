@@ -27,8 +27,9 @@ DEFAULTS: dict[str, Any] = {
     },
     # ts-assistant chat-proxy（ai_mode=proxy 时用）
     "chat_url": "http://127.0.0.1:8787/api/chat",
-    # 模型路由：zcode = 智谱 GLM-5.3-Flash（key 在工作助手「AI 模型 Key 设置」页填）
-    "ai_provider": "zcode",
+    # 模型路由：free = 免费模型优先（chat-proxy 把 :free 上游排最前，免费全挂才走付费兜底，
+    # 不走 zcode/GLM）；zcode = 智谱 GLM-5.3-Flash（key 在工作助手「AI 模型 Key 设置」页填）
+    "ai_provider": "free",
     # 框选截图后是否弹配文窗；false = 框完直接让 AI 分析
     "snip_ask_text": False,
     # install_l4d2.py 会写入实际路径
