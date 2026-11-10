@@ -21,6 +21,38 @@ DEFAULT_CWD = "E:/code"
 
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
+# 额度熔断：上游报「使用上限/限额」类错误时记住恢复时刻，期间调用方直接走
+# 回退链，不再每次白等十几秒起 node 进程去失败。
+_blocked_until = 0.0
+_QUOTA_HINTS = ("使用上限", "限额", "quota", "ProviderBusinessError")
+_RESET_RE = re.compile(r"(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})")
+
+
+def blocked_remaining() -> float:
+    """额度熔断剩余秒数；0 = 可以正常发起 ZCode 调用。"""
+    return max(0.0, _blocked_until - time.time())
+
+
+def _mark_blocked(err_text: str) -> None:
+    global _blocked_until
+    if not any(h in err_text for h in _QUOTA_HINTS):
+        return
+    until = time.time() + 1800  # 没解析出重置时间先挡 30 分钟
+    m = _RESET_RE.search(err_text)
+    if m:
+        try:
+            reset_at = time.mktime(
+                time.strptime(f"{m.group(1)} {m.group(2)}", "%Y-%m-%d %H:%M:%S"))
+            # 至少挡 60s，最多挡 7 天（防日期解析出离谱值）
+            until = max(time.time() + 60,
+                        min(reset_at, time.time() + 7 * 86400))
+        except ValueError:
+            pass
+    if until > _blocked_until:
+        _blocked_until = until
+        _log(f"ZCode 额度熔断至 "
+             f"{time.strftime('%m-%d %H:%M:%S', time.localtime(_blocked_until))}")
+
 
 def _log(msg: str) -> None:
     line = f"[{time.strftime('%H:%M:%S')}] [zcode] {msg}\n"
@@ -88,6 +120,7 @@ def run_zcode(
 
     out = (proc.stdout or "") + (proc.stderr or "")
     if proc.returncode != 0:
+        _mark_blocked(_ANSI.sub("", out))
         head = _ANSI.sub("", out).strip().splitlines()
         err = next((ln for ln in head if "Error" in ln or "error" in ln), head[0] if head else "")
         raise RuntimeError(f"exit={proc.returncode}: {err[:180]}")

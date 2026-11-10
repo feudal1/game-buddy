@@ -1116,7 +1116,8 @@ class BuddyApp:
         loop_cfg = self.cfg.get("speak_loop") or {}
         loop_mode = loop_cfg.get("mode", "off")
         loop_gap = int(loop_cfg.get("min_gap_sec", 18))
-        zcode_mode = self.cfg.get("ai_mode", "zcode") == "zcode"
+        cli_mode = self.cfg.get("ai_mode", "zcode")
+        zcode_mode = cli_mode in ("zcode", "swe")
         while True:
             time.sleep(0.5)
             snips: list[dict] = []
@@ -1156,8 +1157,11 @@ class BuddyApp:
                 for p in snips:
                     self._look_call(p["text"], p["img"])
                 for text in manuals:
-                    self._zcode_call(text)
-                # 自动巡视直连 GLM（zcode 模型无视觉，chat-proxy 又多一跳）
+                    if cli_mode == "swe":
+                        self._swe_call(text)
+                    else:
+                        self._zcode_call(text)
+                # 自动巡视直连 GLM（zcode/swe 均无视觉，chat-proxy 又多一跳）
                 for p in autochats:
                     self._autochat_call(p["text"], p.get("img", ""), p.get("label", ""),
                                         p.get("extra_imgs"), p.get("adaptive", False),
@@ -1194,8 +1198,17 @@ class BuddyApp:
         """
         zc = self.cfg.get("zcode") or {}
         try:
-            from zcode_cli import DEFAULT_CLI, DEFAULT_CWD, run_zcode
+            from zcode_cli import (
+                DEFAULT_CLI, DEFAULT_CWD, blocked_remaining, run_zcode)
 
+            remain = blocked_remaining()
+            if remain > 0:
+                # 额度熔断期间跳过 node 启动直接回退，省掉每次十数秒的注定失败
+                log(f"ZCode 额度熔断中（剩 {int(remain)}s），直接走陪玩AI")
+                self.ui.put(("notice", "（ZCode 额度未恢复，陪玩AI顶上）"))
+                self._call(f"（用户说）{text}", manual=True,
+                           images=images, requeue_on_fail=False)
+                return
             self.ui.put(("notice", "（ZCode 处理中…）"))
             prompt = text or "（截图）看看这是什么情况"
             summary = state_summary_for(self._snapshot())
@@ -1228,6 +1241,54 @@ class BuddyApp:
         display = reply if len(reply) <= 400 else reply[:400] + " …（全文见 game_buddy.log）"
         self._sub_seq += 1
         self.ui.put(("text", {"text": f"ZCode：{display}",
+                              "sub_id": self._sub_seq, "wait_voice": False}))
+
+    def _swe_call(self, text: str) -> None:
+        """唤起 → 全新 Devin(SWE) 会话（devin.exe -p），回复上字幕；不朗读。
+
+        与 _zcode_call 同构：带战况摘要；任何失败回退 BuddyBrain chat-proxy。
+        """
+        sc = self.cfg.get("swe") or {}
+        try:
+            from swe_cli import (
+                DEFAULT_CLI, DEFAULT_CWD, DEFAULT_MODEL,
+                blocked_remaining, run_swe)
+
+            remain = blocked_remaining()
+            if remain > 0:
+                log(f"SWE 熔断中（剩 {int(remain)}s），直接走陪玩AI")
+                self.ui.put(("notice", "（SWE 不可用，陪玩AI顶上）"))
+                self._call(f"（用户说）{text}", manual=True, requeue_on_fail=False)
+                return
+            self.ui.put(("notice", "（SWE 处理中…）"))
+            prompt = text or "看看当前情况"
+            summary = state_summary_for(self._snapshot())
+            if summary:
+                prompt = (
+                    f"{prompt}\n\n"
+                    f"[实时战况] {summary}\n"
+                    "（用户此刻正在玩上面这个游戏，回答时结合战况，口语一点。"
+                    "需要更多数据可以用 gamebuddy MCP 的 game_state / recent_shots 工具查）"
+                )
+            reply = run_swe(
+                prompt,
+                cwd=sc.get("cwd", DEFAULT_CWD),
+                cli=sc.get("cli", DEFAULT_CLI),
+                model=sc.get("model", DEFAULT_MODEL),
+                timeout_sec=int(sc.get("timeout_sec", 600)),
+            )
+        except ImportError as e:
+            self.ui.put(("notice", f"（swe_cli 模块缺失: {e}）"))
+            return
+        except Exception as e:  # noqa: BLE001
+            log(f"SWE 失败，回退 chat-proxy 陪玩AI: {e}")
+            self.ui.put(("notice", "（SWE 不可用，陪玩AI顶上）"))
+            self._call(f"（用户说）{text}", manual=True, requeue_on_fail=False)
+            return
+        log(f"SWE 回复全文:\n{reply}")
+        display = reply if len(reply) <= 400 else reply[:400] + " …（全文见 game_buddy.log）"
+        self._sub_seq += 1
+        self.ui.put(("text", {"text": f"SWE：{display}",
                               "sub_id": self._sub_seq, "wait_voice": False}))
 
     def _loop_prompt(self) -> str:

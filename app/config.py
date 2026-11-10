@@ -11,11 +11,18 @@ DEFAULTS: dict[str, Any] = {
     "enabled": True,
     # ai_mode：zcode = 唤起直接连 ZCode 新会话（不走 chat-proxy/GLM API，
     #          失败自动回退 chat-proxy 陪玩AI）；
+    #          swe = 唤起直接连 Devin(SWE) 新会话（devin.exe -p，失败同样回退）；
     #          proxy = 走工作助手 chat-proxy（provider=zcode → GLM-5.3-Flash）
     "ai_mode": "zcode",
     "zcode": {
         "cli": "D:/zcode/resources/glm/zcode.cjs",
         "cwd": "E:/code",  # ZCode 会话工作目录（主仓库，按它的 AGENTS.md 干活）
+        "timeout_sec": 600,
+    },
+    "swe": {
+        "cli": "D:/Devin/resources/app/extensions/windsurf/devin/bin/devin.exe",
+        "cwd": "E:/code",  # Devin 会话工作目录（主仓库，读 AGENTS.md/.mcp.json）
+        "model": "swe",
         "timeout_sec": 600,
     },
     # ts-assistant chat-proxy（ai_mode=proxy 时用）
