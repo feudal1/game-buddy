@@ -675,6 +675,18 @@ def main() -> None:
         exit_txt, exit_need = _aiped.build_user_text(
             {"events": [{"type": "exit_vehicle", "who": "you", "vehicle": "BUFFALO"}]})
         assert exit_need and "BUFFALO" in exit_txt and "下车" in exit_txt, (exit_need, exit_txt)
+        _aiped._last_llm = time.monotonic() - 100  # 出开车冷却窗口
+        prox_txt, prox_need = _aiped.build_user_text(
+            {"events": [{"type": "vehicle_close", "who": "you",
+                         "meters": 4.2, "speed_kmh": 32}]})
+        assert prox_need and "车" in prox_txt and "4.2" in prox_txt and "32" in prox_txt, (prox_need, prox_txt)
+        close_txt, close_need = _aiped.build_user_text(
+            {"events": [{"type": "too_close", "who": "you", "meters": 1.5}]})
+        assert close_need and "太近" in close_txt, (close_need, close_txt)
+        _aiped._last_llm = time.monotonic()  # 冷却内：条件持续也不再触发
+        _, prox_blocked = _aiped.build_user_text(
+            {"events": [{"type": "vehicle_close", "who": "you", "meters": 3.0}]})
+        assert not prox_blocked, "距离事件冷却内不应触发"
         _aiped._next_auto_at = 0.0
 
         class _FakeAipedBrain:

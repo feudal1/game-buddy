@@ -23,6 +23,7 @@ from musicctl import extract_music_cmd, run_music_action
 
 AUTO_TICK_SEC = 180      # 无事件时多久自主说一句（2026-11-04 由 45s 调大：说话太频繁）
 DAMAGE_COOLDOWN_SEC = 8  # 受伤类事件的限频
+PROX_COOLDOWN_SEC = 20   # 距离传感器事件限频（too_close/vehicle_close 条件持续时防刷屏）
 STORY_OCR_INTERVAL_SEC = 10
 STORY_FLOW_MAX_LINES = 48
 STORY_FLOW_MAX_AGE_SEC = 900
@@ -202,6 +203,7 @@ def build_user_text(state: dict) -> tuple[str, bool]:
         has_user = any(e.get("type") == "user_text" for e in events)
         has_damage = any(e.get("type") in ("damage", "ped_down") for e in events)
         has_vehicle = any(e.get("type") in ("board_vehicle", "exit_vehicle") for e in events)
+        has_prox = any(e.get("type") in ("too_close", "vehicle_close") for e in events)
         auto_due = _next_auto_at if _next_auto_at else _last_llm + AUTO_TICK_SEC
         context = state.get("context") or {}
         cutscene = context.get("source") == "gta5-story" and context.get("cutscene")
@@ -209,14 +211,16 @@ def build_user_text(state: dict) -> tuple[str, bool]:
             has_user
             or (not cutscene and has_damage and now - _last_llm >= DAMAGE_COOLDOWN_SEC)
             or (not cutscene and has_vehicle)
-            or (not cutscene and not has_user and not has_damage and not has_vehicle and now >= auto_due)
+            or (not cutscene and has_prox and now - _last_llm >= PROX_COOLDOWN_SEC)
+            or (not cutscene and not has_user and not has_damage and not has_vehicle
+                and not has_prox and now >= auto_due)
         )
     lines: list[str] = []
     if has_user:
         texts = [str(e.get("text") or "").strip()
                  for e in events if e.get("type") == "user_text"]
         lines.append("玩家在游戏里对你说：" + " / ".join(t for t in texts if t))
-    elif has_damage or has_vehicle:
+    elif has_damage or has_vehicle or has_prox:
         notes = []
         if has_damage:
             hurt_ped = any(e.get("who") == "ped" for e in events if e.get("type") == "damage")
@@ -235,6 +239,21 @@ def build_user_text(state: dict) -> tuple[str, bool]:
             if exits:
                 veh = str(exits[-1].get("vehicle") or "").strip()
                 notes.append(f"玩家下车了（{veh}）" if veh else "玩家下车了")
+        if has_prox:
+            prox = []
+            for e in events:
+                et = e.get("type")
+                m = e.get("meters")
+                ms = f"{m}米" if isinstance(m, (int, float)) else "很近"
+                if et == "too_close":
+                    prox.append(f"玩家离你太近（{ms}）")
+                elif et == "vehicle_close":
+                    kmh = e.get("speed_kmh")
+                    sp = f"，时速{kmh}km/h" if isinstance(kmh, (int, float)) else ""
+                    prox.append(f"玩家的车正朝你开来（{ms}{sp}）")
+            if prox:
+                notes.append("；".join(prox) +
+                             "，小心被踩到或撞到：可以闪开、提醒玩家，或下指令让自己躲开")
         lines.append("[事件] " + "；".join(notes) + "，反应一句并考虑行动")
     elif need:
         if (state.get("context") or {}).get("source") == "gta5-story":
