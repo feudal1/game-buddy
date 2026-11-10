@@ -255,16 +255,16 @@ def build_user_text(state: dict) -> tuple[str, bool]:
         if recent:
             lines.append("[最近识别到的剧情流，按时间先后] " + json.dumps(recent[-24:], ensure_ascii=False))
         lines.append('故事模式还支持 recall/teleport（把你瞬移到玩家身边，缺失时重新生成）。'
-                     '支持shoot：进入持续射击模式，自动锁定60米内视线可见且正在与玩家或你战斗的敌人，'
-                     '一个个击杀，队列由游戏端补充；徒步和乘车都行（车内扫射），找不到目标时待机继续找，'
+                     '支持shoot：进入持续射击模式，只打红点敌人——60米内视线可见、正与玩家或你交战或仇视玩家的敌对 ped，'
+                     '不打路人平民；一个个击杀，队列由游戏端补充；徒步和乘车都行（车内扫射），找不到目标时待机继续找，'
                      'stop/follow/goto等移动指令退出。'
                      '可输出动：[{"action":"shoot"}]；也可一步拿枪开枪：{"action":"shoot","weapon":"武器名"}；'
                      '以context.shoot_help存在为当前插件支持的依据，缺失时不能使用shoot。'
                      '空手直接 shoot 会自动补一把手枪；玩家指定枪械或要冲锋枪等持续火力时，'
                      '把 give_weapon 和 shoot/shoot_ped 放进同一个动：数组连发（先拿枪后开枪）。'
                      'ped.shooting是实际开火状态，发出动作不等于开火成功或命中，不编造击杀。'
-                     '支持 shoot_ped 对行人开枪：进入持续射击模式，自动锁定60米内视线可见的行人一个个击杀，'
-                     '不限交战状态；玩家用枪瞄准某个行人时优先打他。不会打玩家、动物和尸体，'
+                     '支持 shoot_ped 全都射：进入持续射击模式，自动锁定60米内视线可见的所有行人一个个击杀，'
+                     '不限交战状态，平民也打；玩家用枪瞄准某个行人时优先打他。不会打玩家、动物和尸体，'
                      '但可能误伤任务 NPC、惊动路人触发通缉；找不到目标待机继续找，stop/follow退出。车内也能打。'
                      '同样支持 {"action":"shoot_ped","weapon":"武器名"} 一步拿枪开枪。'
                      '以 context.shoot_ped_help 存在为当前插件支持的依据，缺失时不能使用 shoot_ped。'
@@ -293,8 +293,8 @@ def build_user_text(state: dict) -> tuple[str, bool]:
                          'ped.weapon 是你当前持有的枪名，null 表示未持枪，发其他枪会替换当前手持。'
                          '这是你自己的技能，不需要玩家给你枪；ped.weapon 为 null 时玩家让你拿枪或你要开火，先输出 give_weapon，不要回答自己没枪。')
         if context.get("shoot_help"):
-            lines.append('支持 shoot：进入持续射击模式，自动锁定60米内视线可见且正在与玩家或你战斗的敌人，'
-                         '一个个击杀，队列由游戏端补充；徒步和乘车都行（车内扫射），找不到目标时待机继续找，'
+            lines.append('支持 shoot：进入持续射击模式，只打红点敌人——60米内视线可见、正与玩家或你交战或仇视玩家的敌对 ped，'
+                         '不打路人平民；一个个击杀，队列由游戏端补充；徒步和乘车都行（车内扫射），找不到目标时待机继续找，'
                          'stop/follow/goto等移动指令退出。'
                          '可输出动：[{"action":"shoot"}]；也可一步拿枪开枪：{"action":"shoot","weapon":"武器名"}；'
                          '以context.shoot_help存在为当前插件支持的依据，缺失时不能使用shoot。'
@@ -302,8 +302,8 @@ def build_user_text(state: dict) -> tuple[str, bool]:
                          '把 give_weapon 和 shoot/shoot_ped 放进同一个动：数组连发（先拿枪后开枪）。'
                          'ped.shooting是实际开火状态，发出动作不等于开火成功或命中，不编造击杀。')
         if context.get("shoot_ped_help"):
-            lines.append('支持 shoot_ped 对行人开枪：进入持续射击模式，自动锁定60米内视线可见的行人一个个击杀，'
-                         '不限交战状态；优先打玩家正在瞄准的目标；不会打玩家、动物和尸体，'
+            lines.append('支持 shoot_ped 全都射：进入持续射击模式，自动锁定60米内视线可见的所有行人一个个击杀，'
+                         '不限交战状态，平民也打；优先打玩家正在瞄准的目标；不会打玩家、动物和尸体，'
                          '但可能误伤任务 NPC、惊动路人触发通缉。'
                          '找不到目标待机继续找，stop/follow退出。车内也能打。空手自动补手枪，弹药耗尽自动补充。'
                          '同样支持 {"action":"shoot_ped","weapon":"武器名"} 一步拿枪开枪。'
