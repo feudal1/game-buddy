@@ -11,10 +11,13 @@
   chat-proxy 侧 plainCompletion 有上游回退链（2026-11-08）：GLM 挂了自动换
   provider_config 里的 rabit/wawa 等 OpenAI 兼容供应商，全挂才算 AI 离线；
   本仓库不用感知（实现见 ts-assistant AGENTS.md「模型设置」末条）。
-- `ai_mode=zcode`（默认）：热键/文字唤起走 `zcode_cli.run_zcode` 全新 ZCode 会话
-  （截图「看一眼」仍走 `_autochat_call` 直连 GLM 视觉，独立回退链）；**ZCode 调用
-  任何失败自动回退 `_call`→BuddyBrain→chat-proxy 回退链**（2026-11-09，ZCode 供应商
-  额度上限时用户仍能得到陪玩回复，恢复后自动回主路，不用切 ai_mode）。
+- `ai_mode=zcode`/`swe`（默认 zcode，本机已切 swe）：热键/文字唤起走
+  `zcode_cli.run_zcode` 全新 ZCode 会话，或 `swe_cli.run_swe` 全新 Devin(SWE) 会话
+  （`devin.exe -p --model swe`，cwd=E:/code；**需先 `devin auth login` 一次**，
+  无 credentials.toml 预检直接失败不熔断；devin -p 不能附图，截图仍走 `_look_call`）。
+  两个 CLI 都有额度/登录熔断（解析错误里的重置时间，无日期挡 30 分钟），
+  熔断期跳过进程启动直接回退。截图「看一眼」仍走 `_autochat_call` 直连 GLM 视觉；
+  **CLI 调用任何失败自动回退 `_call`→BuddyBrain→chat-proxy 回退链**（2026-11-09）。
 - 双游戏：L4D2（SourceMod→JSON 文件）+ 怪猎世界（app/mhw_reader.py，ctypes 只读内存，
   特征码来自 HunterPie/longinus 的 monster-hunter-world.yaml，大版本更新后失配要同步该文件）。
   队友伤害等需要远程调游戏函数的项不做。
