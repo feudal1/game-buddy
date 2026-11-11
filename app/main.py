@@ -47,6 +47,7 @@ MAX_WIDTH = 900
 MOD_ALT, MOD_CONTROL, MOD_SHIFT = 0x1, 0x2, 0x4
 WM_HOTKEY = 0x0312
 HK_INPUT, HK_SNIP = 1, 2
+IDLE_MIN_GAP_SEC = 300.0  # 闲时（没玩游戏）最快每 5 分钟看一眼；游戏里不设此下限
 
 
 def log(msg: str) -> None:
@@ -692,12 +693,20 @@ class BuddyApp:
 
     # ---------------- 自动巡视线程 ----------------
 
+    def _effective_gap(self) -> float:
+        """当前生效的主动看间隔：闲时（游戏离线）夹到 ≥5 分钟（用户定的最快频率），
+        游戏里用 cadence 原值（高挡最快 1 分钟）。cadence.gap 原值不动，切回游戏立即生效。"""
+        gap = self.cadence.gap
+        if not self._game_online():
+            gap = max(gap, IDLE_MIN_GAP_SEC)
+        return gap
+
     def _reschedule(self, retry_in: float | None = None) -> None:
         """重算下次主动看的时刻：默认 = 上次看 + 当前间隔；retry_in 给了 = 从现在起这么多秒后。"""
         if retry_in is not None:
             self._next_look_at = time.time() + retry_in
         else:
-            self._next_look_at = self._last_look_at + self.cadence.gap
+            self._next_look_at = self._last_look_at + self._effective_gap()
 
     def _on_screen_awake(self, awake: bool, why: str) -> None:
         """息屏/锁屏翻转回调（screenwatch 线程）：
@@ -760,9 +769,11 @@ class BuddyApp:
                     fails = 0
                 else:
                     fails += 1
-                    # 第一次没拍到多半是工作助手页面正在推流占着摄像头：2 分钟后再试一次；
-                    # 连着失败（板子掉线）就等下个周期，别刷日志
+                    # 第一次没拍到多半是工作助手页面正在推流占着摄像头：2 分钟后再试一次，
+                    # 并弹个字幕说明（不然倒计时到了不说话显得像没触发）；
+                    # 连着失败（板子掉线）就等下个周期，别刷日志也别连弹字幕
                     if fails == 1:
+                        self.ui.put(("notice", "（转头摄像头没拍到，板子可能没开机）"))
                         self._reschedule(retry_in=120)
 
     def _patrol_once(self) -> None:
@@ -1058,7 +1069,7 @@ class BuddyApp:
             }
         active = (self._ai_buddy and self._screen_awake
                   and (self._auto_chat_on if game_online else self._idle_on))
-        gap = round(self.cadence.gap)
+        gap = round(self._effective_gap())
         if not active:
             activity = "off"
         elif gap <= 300:
