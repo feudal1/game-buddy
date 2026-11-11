@@ -1461,6 +1461,12 @@ class BuddyApp:
                 text = msg.get("text", "") if cmd == "show" else ""
             except ValueError:
                 cmd, text = "show", raw
+            if cmd == "quit":
+                # 任务栏「陪玩程序」停止键（chat-proxy /api/game-buddy/stop）：
+                # 经 UI 队列在主线程 destroy，daemon 线程随进程退出
+                log("收到 quit 命令，退出")
+                self.ui.put(("quit", None))
+                continue
             if cmd == "idle_look":
                 # 手动触发闲时看一眼（不管游戏在不在线）；拍照是网络 I/O，别卡住推送口
                 threading.Thread(target=self._idle_cam_look, args=("manual",),
@@ -1528,6 +1534,14 @@ class BuddyApp:
                         self._append_chat_history("我", payload)
                 elif kind == "notice":
                     self.show_subtitle(payload)
+                elif kind == "quit":
+                    # GSV 推理子进程（py -3.12 常驻模型）是独立子进程，不杀会变孤儿
+                    try:
+                        self.speaker._kill_gsv_worker()
+                    except Exception:  # noqa: BLE001
+                        pass
+                    self.root.destroy()
+                    return  # 不再排下一轮 after
                 elif kind == "music":
                     try:
                         self.music_label.config(text=payload or "")
