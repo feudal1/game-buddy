@@ -350,10 +350,10 @@ def main() -> None:
 
         cad = AdaptiveCadence(start=1200)
         assert cad.gap == 1200 and cad.last_seen is None
-        assert cad.observe(False) == 1200, "开机第一次没看到：回到 pivot 20 分钟"
-        assert cad.observe(False) == 2400, "连续没看到：×2"
-        assert cad.observe(False) == 4800
-        assert cad.observe(None) == 4800 and cad.last_seen is False, "没拍到/不确定：频率不变"
+        assert cad.observe(False) == 2400, "开机第一次没看到：无上一轮不算变化，直接 ×2"
+        assert cad.observe(False) == 4800, "连续没看到：×2"
+        assert cad.observe(False) == 9600
+        assert cad.observe(None) == 9600 and cad.last_seen is False, "没拍到/不确定：频率不变"
         assert cad.observe(True) == 1200, "刚从没看到变看到：回到 pivot"
         assert cad.observe(True) == 600, "连续看到：÷2"
         assert cad.observe(True) == 300
@@ -373,10 +373,19 @@ def main() -> None:
         small = AdaptiveCadence(start=300, min_gap=60, max_gap=600, pivot=1200)
         assert small.pivot == 600, "pivot 超出范围时夹进 [min, max]"
         fc = AdaptiveCadence(start=1200)
-        assert fc.is_first_change(True) and fc.is_first_change(False), "开机首次判断算「第一次」变化"
+        assert not fc.is_first_change(True) and not fc.is_first_change(False), "开机首次判断（无上一轮）不算变化"
         assert not fc.is_first_change(None), "没拍到/不确定不算变化"
         fc.observe(True)
         assert not fc.is_first_change(True) and fc.is_first_change(False), "只有看到↔没看到翻转才算「第一次」"
+        # observe_simple（闲时键鼠调频，main._idle_screen_look 用）：
+        # 不判「第一次变化」、不回 pivot、不切挡，纯 ÷2/×2
+        idle = AdaptiveCadence(start=300)
+        assert idle.observe_simple(False) == 600, "闲时没在动：×2，不回 pivot"
+        assert idle.observe_simple(False) == 1200
+        assert idle.observe_simple(True) == 600, "人回来在动：÷2，也不回 pivot"
+        assert idle.observe_simple(True) == 300
+        assert idle.last_seen is True
+        assert idle.observe_simple(None) == 300 and idle.last_seen is True, "没判断不调"
 
         # 3.12b-2) 活跃度挡位（任务栏「活跃度」弹窗）：set_band 把间隔夹进挡位区间内自适应，
         #          挡位边界与任务栏配色分档（≤300 high / ≤2400 medium）对齐；
@@ -390,7 +399,7 @@ def main() -> None:
         hi = AdaptiveCadence(start=1200)
         hi.set_band(ACTIVITY_BANDS["high"])
         assert hi.gap == 300, "切到高挡：当前间隔立即夹进挡内"
-        assert hi.observe(False) == 300, "第一次判断回 pivot，夹在挡内"
+        assert hi.observe(False) == 300, "开机首次判断不算变化：×2 夹挡顶"
         assert hi.observe(False) == 300, "挡内没看到：×2 但不出挡"
         assert hi.observe(True) == 300, "刚变看到：回 pivot，仍夹在挡内"
         assert hi.observe(True) == 150, "挡内连续看到：÷2"
@@ -402,9 +411,9 @@ def main() -> None:
         lo = AdaptiveCadence(start=1200)
         lo.set_band(ACTIVITY_BANDS["low"])
         assert lo.gap == 3600, "切到低挡：夹到 1 小时起步"
-        assert lo.observe(False) == 3600, "第一次判断回 pivot，夹在挡底"
-        assert lo.observe(False) == 7200, "低挡内没看到：继续放慢"
-        assert lo.observe(False) == 14400
+        assert lo.observe(False) == 7200, "开机首次判断不算变化：×2"
+        assert lo.observe(False) == 14400, "低挡内没看到：继续放慢"
+        assert lo.observe(False) == 28800
         for _ in range(20):
             lo.observe(False)
         assert lo.gap == 43200, "低挡上限 = 全距上限 12 小时"

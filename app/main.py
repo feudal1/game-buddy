@@ -750,6 +750,15 @@ class BuddyApp:
             log(f"陪玩频率: {why} → 间隔 {fmt_gap(old)} → {fmt_gap(new)}")
         self._reschedule()
 
+    def _observe_idle_input(self, present: bool, why: str) -> None:
+        """闲时按键鼠活动调频（2026-11-11 定稿）：不走「第一次变化回 pivot / 自动切中挡」——
+        在动 ÷2、没在动 ×2 平滑走（键鼠离开/回来是常态，不该把间隔拍回 20 分钟）；
+        闲时 5 分钟最快下限由 _effective_gap 兜着。"""
+        old = self.cadence.gap
+        new = self.cadence.observe_simple(present)
+        log(f"陪玩频率: {why} → 间隔 {fmt_gap(old)} → {fmt_gap(new)}")
+        self._reschedule()
+
     def _buddy_loop(self) -> None:
         """AI陪玩主动看一眼的统一循环：到点后游戏在线 → 游戏里巡视（全屏截图 + 战况），
         游戏离线 → 闲时看一眼（转头摄像头）。两种模式共用 self.cadence 一条间隔：
@@ -992,7 +1001,7 @@ class BuddyApp:
             return False
         idle_sec = _last_input_idle_sec()
         if idle_sec > IDLE_PRESENT_SEC:
-            self._observe_presence(False, f"闲时键鼠 {fmt_gap(idle_sec)} 没在动")
+            self._observe_idle_input(False, f"闲时键鼠 {fmt_gap(idle_sec)} 没在动")
             return True  # 本轮已判断：人不在，跳过截图闲聊
         self._idle_busy = True
         try:
@@ -1004,7 +1013,7 @@ class BuddyApp:
             log(f"闲时看屏幕截图失败: {e}")
             return False
         self._last_look_at = time.time()
-        self._observe_presence(True, "闲时键鼠在动")  # 内部按新 _last_look_at 重排
+        self._observe_idle_input(True, "闲时键鼠在动")  # 内部按新 _last_look_at 重排
         prompt = (
             "你是用户的陪玩搭档，用户没在打游戏但在用电脑。这是他的屏幕截图。"
             "像熟人一样自然地说一两句口语：搭话或吐槽他屏幕上正在干的事；"

@@ -46,22 +46,38 @@ class AdaptiveCadence:
         self.gap = self._clamp(self.gap)
 
     def is_first_change(self, seen: bool | None) -> bool:
-        """本轮 seen 是否是「第一次」变化：开机首次判断、或看到↔没看到翻转。None 永远不算。
+        """本轮 seen 是否是「第一次」变化：看到↔没看到翻转才算；
+        开机首次判断（last_seen None，之前没结论谈不上「变」）和没判断（seen None）都不算。
 
-        main 据此在摄像头第一次看到/第一次没看到人时把挡位自动切到中挡（observe 之前调用）。
+        main 据此在第一次看到/第一次看到人不在时把挡位自动切到中挡（observe 之前调用）。
         """
-        return seen is not None and self.last_seen is not seen
+        return seen is not None and self.last_seen is not None and self.last_seen is not seen
 
     def observe(self, seen: bool | None) -> float:
         """喂一轮结果：True 看到人 / False 没看到 / None 没判断（没拍到照片或标签不确定，间隔不变）。
 
-        「第一次」变化回 pivot，挡内连续看到 ÷2、连续没看到 ×2。返回新间隔（秒）。
+        「第一次」变化（看到↔没看到翻转）回 pivot，挡内连续看到 ÷2、连续没看到 ×2。
+        开机首次判断（last_seen None）不算变化，直接 ÷2/×2。返回新间隔（秒）。
         """
         first = self.is_first_change(seen)
         if seen is True:
             self.gap = self._clamp(self.pivot if first else self.gap / 2)
         elif seen is False:
             self.gap = self._clamp(self.pivot if first else self.gap * 2)
+        if seen is not None:
+            self.last_seen = seen
+        return self.gap
+
+    def observe_simple(self, seen: bool | None) -> float:
+        """不判「第一次变化」、不回 pivot 的朴素调频：True ÷2 / False ×2（仍受挡位与全距夹逼）。
+
+        闲时按键鼠活动喂（main._idle_screen_look）：人走开/回来是常态，
+        不该像摄像头在场判定那样把间隔拍回 pivot。
+        """
+        if seen is True:
+            self.gap = self._clamp(self.gap / 2)
+        elif seen is False:
+            self.gap = self._clamp(self.gap * 2)
         if seen is not None:
             self.last_seen = seen
         return self.gap
