@@ -1,7 +1,8 @@
 // 右上角常驻「AI陪玩下次刷新倒计时」小窗（2026-11-06）。
 // 独立 exe，不依赖 taskbar-host / ts-assistant：由 game-buddy main.ensure_overlay() 在启动时拉起，
 // exe 内部单实例互斥（重复拉起自动退出）。轮询 game-buddy 8797 /api/idle-cam，
-// 游戏在线（game_online）且 AI陪玩开着 → 主屏右上角置顶显示倒计时；游戏退出 → 自动隐藏。
+// AI陪玩开着且有安排（游戏在线，或闲时看一眼排了下次到点/正忙）→ 主屏右上角置顶显示倒计时；
+// 没游戏也没排程（闲时看一眼关着 / AI陪玩关）→ 自动隐藏。
 // 置顶 + 点击穿透 + 不抢焦点、不进任务栏与 Alt-Tab（独占全屏会被游戏盖住，属系统限制）。
 // game-buddy 不可达持续 30 分钟 → 自动退出（下次 game-buddy 启动会再拉起）。
 // 构建用系统自带 csc（C#5 语法，别用新语法）：overlay/build.bat。
@@ -170,11 +171,14 @@ namespace GameBuddyOverlay
             catch { return st; }
         }
 
-        /// <summary>该不该显示：game-buddy 在跑 + AI陪玩开着 + 游戏在线（「和游戏一起出现/一起消失」）。</summary>
+        /// <summary>该不该显示：game-buddy 在跑 + AI陪玩开着 + 有事可显示。
+        /// 游戏在线照旧常显；没游戏时闲时看一眼排了下次到点（NextAt）或正忙着看/说话也显示，
+        /// 闲时关着没排程（NextAt null）就不挂个 --:-- 占角落。</summary>
         bool WantVisible()
         {
             Status s = _status;
-            return s != null && s.Reachable && s.Online && s.AiBuddy && s.GameOnline;
+            return s != null && s.Reachable && s.Online && s.AiBuddy
+                && (s.GameOnline || s.NextAt != null || s.Busy || s.Speaking);
         }
 
         void Apply(Status st)
