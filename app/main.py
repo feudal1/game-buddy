@@ -143,6 +143,10 @@ class BuddyApp:
         self._snipping = False
         self._snip_pending: str | None = None  # 待配文的截图 base64
         self.effective_keys: dict[int, str] = {}  # 实际注册成功的热键 {id: 键字符}
+        # 息屏/锁屏联动（screen_pause）：灭屏/锁屏 = 用户不在，主动陪玩整轮暂停。
+        # 先给默认亮（screen_pause=false 就一直亮），screenwatch 线程起来后由回调纠偏
+        self._screen_pause = bool(self.cfg.get("screen_pause", True))
+        self._screen_awake = True
 
         if not self.cfg.get("state_file"):
             log("state_file 未配置（先跑 install_l4d2.py）；仅手动对话可用")
@@ -353,6 +357,13 @@ class BuddyApp:
             set_status_provider(self._buddy_status)  # 8797 /api/idle-cam → 任务栏活跃度/倒计时
         except Exception as e:  # noqa: BLE001
             log(f"陪玩状态接口不可用: {e}")
+        if self._screen_pause:
+            try:
+                import screenwatch
+
+                screenwatch.start(self._on_screen_awake, log=log)
+            except Exception as e:  # noqa: BLE001
+                log(f"息屏监控不可用: {e}")
         if self._auto_chat_on or self._idle_on:
             threading.Thread(target=self._buddy_loop, daemon=True, name="gb-buddy").start()
         if bool((self.cfg.get("idle_cam") or {}).get("game_sleep", True)):
@@ -688,6 +699,15 @@ class BuddyApp:
         else:
             self._next_look_at = self._last_look_at + self.cadence.gap
 
+    def _on_screen_awake(self, awake: bool, why: str) -> None:
+        """息屏/锁屏翻转回调（screenwatch 线程）：
+        灭 = 主动陪玩整轮暂停（_buddy_loop/朗读/连麦续说/机器人休眠各自看 _screen_awake）；
+        亮 = 30 秒后先看一眼在不在，别等满当前（可能数小时的）间隔。"""
+        self._screen_awake = awake
+        log(f"息屏联动: {why} → 主动陪玩{'恢复' if awake else '暂停'}")
+        if awake and (self._auto_chat_on or self._idle_on):
+            self._reschedule(retry_in=30)
+
     def _observe_presence(self, seen: bool | None, why: str) -> None:
         """喂一轮「摄像头看没看到人」给统一节奏（None = 不确定/没拍到，不调），并重算下次时间。
 
@@ -718,8 +738,8 @@ class BuddyApp:
         while True:
             time.sleep(5.0)
             now = time.time()
-            if not self._ai_buddy or self._idle_busy:
-                continue  # AI陪玩关了 / 上一眼还没看完
+            if not self._ai_buddy or self._idle_busy or not self._screen_awake:
+                continue  # AI陪玩关了 / 上一眼还没看完 / 息屏锁屏中（screen_pause）
             from aiped import wake_status
             if wake_status() is not None:
                 continue  # FiveM 的下一次发言由人物回复调度，避免旧巡视重复开口
@@ -834,13 +854,14 @@ class BuddyApp:
         if not self._robot_base_url():
             log("机器人休眠联动没跑：idle_cam.url 没配")
             return
-        log("机器人休眠联动: 游戏启动休眠 / 退出唤醒（idle_cam.game_sleep）")
+        log("机器人休眠联动: 游戏启动或息屏休眠 / 恢复唤醒（idle_cam.game_sleep + screen_pause）")
         last_desired: bool | None = None
         desired_since = 0.0
         retry_after = 0.0
         while True:
             time.sleep(20.0)
-            desired = self._game_online()
+            # 屏幕灭/锁屏（screen_pause）也当「人不在」让板子休眠，亮屏再唤醒
+            desired = self._game_online() or not self._screen_awake
             if desired != last_desired:
                 last_desired = desired
                 desired_since = time.time()
@@ -854,8 +875,9 @@ class BuddyApp:
             if board == desired:
                 continue
             if self._robot_post("/sleep" if desired else "/wake"):
-                log("游戏{} → 机器人已{}".format(
-                    "启动" if desired else "退出",
+                log("{} → 机器人已{}".format(
+                    ("游戏启动" if self._game_online() else "息屏") if desired
+                    else "恢复",
                     "休眠（熄屏+关摄像头+WiFi省电）" if desired else "唤醒"))
                 retry_after = time.time() + 120  # 给板子一点时间反映状态，别对着它连发
             else:
@@ -1022,6 +1044,7 @@ class BuddyApp:
             gap = ped_status["gap_sec"]
             return {
                 "ai_buddy": self._ai_buddy, "game_online": True,
+                "screen_awake": self._screen_awake,
                 "busy": ped_status["busy"] or self._ai_busy > 0,
                 **speech,
                 "patrol_enabled": True,
@@ -1033,7 +1056,8 @@ class BuddyApp:
                 "wake_source": ped_status["source"],
                 "kills": ped_status.get("kills"),
             }
-        active = self._ai_buddy and (self._auto_chat_on if game_online else self._idle_on)
+        active = (self._ai_buddy and self._screen_awake
+                  and (self._auto_chat_on if game_online else self._idle_on))
         gap = round(self.cadence.gap)
         if not active:
             activity = "off"
@@ -1046,6 +1070,7 @@ class BuddyApp:
         return {
             "ai_buddy": self._ai_buddy,
             "game_online": game_online,
+            "screen_awake": self._screen_awake,
             "busy": self._idle_busy or self._ai_busy > 0,
             **speech,
             "patrol_enabled": self._auto_chat_on,
@@ -1213,13 +1238,14 @@ class BuddyApp:
                                     p.get("record_presence", True))
 
             now = time.time()
-            if self.pending_events and now - self.last_auto >= auto_gap:
+            if self.pending_events and self._screen_awake \
+                    and now - self.last_auto >= auto_gap:
                 events, self.pending_events = self.pending_events, []
                 self.last_auto = now
                 self._call("（战况）" + "；".join(events), manual=False,
                            requeue_on_fail=True)
             elif voice_done and loop_mode == "always" and self._game_online() \
-                    and now - self.last_loop >= loop_gap:
+                    and self._screen_awake and now - self.last_loop >= loop_gap:
                 self.last_loop = now
                 self._call(self._loop_prompt(), manual=False, requeue_on_fail=False)
 
@@ -1395,7 +1421,10 @@ class BuddyApp:
     def _tts_worker(self) -> None:
         while True:
             sub_id, text = self.speak_q.get()
-            spoken = bool(text) and self.speaker.speak(text)
+            # 息屏/锁屏中不念（screen_pause）：正在念的念完，排队的跳过；
+            # sub_timer + voice_done 照发，字幕照常定时收起、连麦节拍不断
+            spoken = bool(text) and self._screen_awake \
+                and self.speaker.speak(text)
             if not spoken and text and not self.tts_fail_shown:
                 self.tts_fail_shown = True
                 self.ui.put(("notice", "（语音不可用，仅字幕模式）"))

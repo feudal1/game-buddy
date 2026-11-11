@@ -786,6 +786,28 @@ def main() -> None:
         asrv.shutdown()
         _aiped.capture_game_screen = original_capture
 
+    # screenwatch：灭屏+锁屏两路信号汇总，只有翻转才回调
+    from screenwatch import ScreenState
+
+    flips: list[tuple[bool, str]] = []
+    st = ScreenState(lambda awake, why: flips.append((awake, why)))
+    st.feed_display(0)                        # 显示器灭 → 暂停
+    assert flips == [(False, "屏幕灭")], flips
+    st.feed_session(7)                        # 灭屏后再锁屏不重复回调
+    assert len(flips) == 1
+    st.feed_display(1)                        # 屏亮但还锁着 → 不恢复
+    assert len(flips) == 1
+    st.feed_session(8)                        # 解锁 → 恢复
+    assert flips[-1] == (True, "解锁"), flips
+    st.feed_display(2)                        # 变暗也当灭
+    assert flips[-1] == (False, "屏幕灭"), flips
+    st.feed_display(0)
+    assert len(flips) == 3                    # 重复灭屏不再回调
+    st.feed_display(99)                       # 未知值不管
+    assert len(flips) == 3 and not st.awake
+    st.feed_display(1)
+    assert flips[-1] == (True, "屏幕亮"), flips
+
     print("SELFTEST OK")
 
 
