@@ -396,6 +396,20 @@ class BuddyApp:
         self.show_subtitle(
             opening_text or f"陪玩字幕已启动 · Ctrl+Alt+{hk_in} 呼出对话", 8
         )
+        self.root.after(2000, self._keep_topmost)
+
+    def _keep_topmost(self) -> None:
+        """字幕显示期间周期重声明 HWND_TOPMOST：无边框全屏游戏/别的置顶窗会把
+        字幕压到下面（-topmost 只在显示时声明一次，z-order 抢不赢）。
+        SWP_NOMOVE|NOSIZE|NOACTIVATE：只提层级，不挪位置不抢焦点。"""
+        try:
+            for w in (self.root, self.win):
+                if w.winfo_viewable():
+                    ctypes.windll.user32.SetWindowPos(
+                        w.winfo_id(), -1, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010)
+        except Exception:  # noqa: BLE001
+            pass
+        self.root.after(2000, self._keep_topmost)
 
     # ---------------- 字幕窗 ----------------
 
