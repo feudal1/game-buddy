@@ -28,8 +28,8 @@ import time
 from pathlib import Path
 
 import config as cfgmod
-from aiclient import (AIOnlineError, BuddyBrain, DirectGLM, split_reply,
-                      split_seen_marker, state_summary_for)
+from aiclient import (AIOnlineError, BuddyBrain, DirectGLM, JA_VOICE_STYLE,
+                      split_reply, split_seen_marker, state_summary_for)
 from cadence import ACTIVITY_BANDS, AdaptiveCadence
 from musicctl import extract_music_cmd, run_music_action
 from tts import Speaker
@@ -857,7 +857,7 @@ class BuddyApp:
             "结合截图和实时战况，自然地说一两句口语：吐槽画面里正在发生的事、"
             "提醒危险或给一句建议；别复述数字、别列清单、别用书面语和 markdown。"
             "输出固定两行：第一行中文字幕；第二行以「日：」开头的自然日语短句。"
-        )
+        ) + JA_VOICE_STYLE
 
     # ---------------- 简易机器人休眠联动 ----------------
 
@@ -1033,7 +1033,7 @@ class BuddyApp:
             "像熟人一样自然地说一两句口语：搭话或吐槽他屏幕上正在干的事；"
             "别复述数字、别列清单、别用书面语和 markdown。"
             "输出固定两行：第一行中文字幕；第二行以「日：」开头的自然日语短句。"
-        )
+        ) + JA_VOICE_STYLE
         self.jobs.put(("autochat", {
             "text": prompt, "img": img, "label": IDLE_LOOK_LABEL,
             "record_presence": False,
@@ -1071,7 +1071,7 @@ class BuddyApp:
             "你是用户的陪玩搭档，用户现在没在打游戏。这张照片是桌边摄像头拍到的现场。"
             "请像熟人一样自然地说一两句口语。"
             "输出固定两行：第一行中文字幕；第二行以「日：」开头的自然日语短句。"
-        )
+        ) + JA_VOICE_STYLE
         self.jobs.put(("autochat", {
             "text": prompt, "img": img, "label": IDLE_LOOK_LABEL,
             "record_presence": False,
@@ -1147,8 +1147,8 @@ class BuddyApp:
         prompt += (
             "结合截图和实时战况，口语回答/吐槽；别复述数字、别用书面语和 markdown。"
             "输出固定两行：第一行中文字幕；第二行以「日：」开头，"
-            "是第一行内容的自然日语口语（供天津风语音朗读，短句）。"
-        )
+            "是第一行内容的自然日语口语（供语音朗读，短句）。"
+        ) + JA_VOICE_STYLE
         summary = state_summary_for(self._snapshot())
         if summary:
             prompt += f"\n\n[实时战况] {summary}"
