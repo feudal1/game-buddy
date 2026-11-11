@@ -209,11 +209,14 @@ def main() -> None:
 
         assert Speaker({"provider": "off"}).speak("测试") is False
 
-        # 3.7) 双语回复拆分：第一行中文，第二行「日：」日语
+        # 3.7) 双语回复拆分：「日：」日语本体 + 「中：」字幕翻译，顺序不限
         zh, ja = split_reply("这波打得太帅了\n日：今のは決まったね、すごいよ。")
         assert zh == "这波打得太帅了" and "決まった" in ja, (zh, ja)
         zh, ja = split_reply("中：稳住别浪\n日：落ち着いて、調子に乗らないで。")
         assert zh == "稳住别浪" and ja.startswith("落ち着いて"), (zh, ja)
+        # 新约定：日：在前、中：在后
+        zh, ja = split_reply("日：主さま、少しお休みくださいまし\n中：主上，去歇一会儿吧")
+        assert zh == "主上，去歇一会儿吧" and ja.startswith("主さま"), (zh, ja)
         zh, ja = split_reply("没有日语行的回复")
         assert zh == "没有日语行的回复" and ja == "", (zh, ja)
 
