@@ -17,6 +17,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -33,6 +34,16 @@ def _log(msg: str) -> None:
             f.write(line)
     except OSError:
         pass
+
+
+def _err_body(e: urllib.error.HTTPError) -> str:
+    """HTTPError 响应体里抠服务端真实错误（gsv-lite 返回 {"error": ...} JSON）。"""
+    try:
+        raw = e.read()
+        obj = json.loads(raw.decode("utf-8", errors="replace"))
+        return str(obj.get("error") or raw[:200])
+    except Exception:
+        return ""
 
 
 class Speaker:
@@ -58,14 +69,19 @@ class Speaker:
             seen: set[str] = set()
             order = [p for p in order if not (p in seen or seen.add(p))]
         else:
-            order = [provider]
+            # 显式 provider 失败也兜底 SAPI（比如游戏里 8791 显存挤爆连续 500），
+            # 机器人声也比整局哑掉强；off/sapi 自身不变
+            order = [provider] + ([] if provider in ("sapi",) else ["sapi"])
 
         last_err = ""
         for p in order:
             try:
                 fn = getattr(self, f"_speak_{p}")
                 fn(text)
-                self._working = p
+                # sapi 是兜底音色：记进 _working 会让 auto 模式一次临时失败
+                # 永久降级机器人声，下次仍应从主力 provider 试起
+                if p != "sapi":
+                    self._working = p
                 return True
             except Exception as e:  # noqa: BLE001
                 last_err = f"{p}: {e}"
@@ -188,9 +204,12 @@ class Speaker:
         body = json.dumps({"text": text}, ensure_ascii=False).encode("utf-8")
         req = urllib.request.Request(url, data=body, method="POST",
                                      headers={"Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=600) as r:
-            raw = r.read()
-            ct = r.headers.get("Content-Type", "")
+        try:
+            with urllib.request.urlopen(req, timeout=600) as r:
+                raw = r.read()
+                ct = r.headers.get("Content-Type", "")
+        except urllib.error.HTTPError as e:
+            raise RuntimeError(f"gsv /infer HTTP {e.code}: {_err_body(e)}") from e
         wav = raw
         if "json" in ct:  # 500 等错误以 JSON 返回
             obj = json.loads(raw.decode("utf-8"))
@@ -209,9 +228,12 @@ class Speaker:
         }
         body = urllib.parse.urlencode(payload).encode("utf-8")
         req = urllib.request.Request(url, data=body, method="POST")
-        with urllib.request.urlopen(req, timeout=120) as r:
-            raw = r.read()
-            ct = r.headers.get("Content-Type", "")
+        try:
+            with urllib.request.urlopen(req, timeout=120) as r:
+                raw = r.read()
+                ct = r.headers.get("Content-Type", "")
+        except urllib.error.HTTPError as e:
+            raise RuntimeError(f"ttsrole HTTP {e.code}: {_err_body(e)}") from e
         wav = raw
         if "json" in ct:
             import base64

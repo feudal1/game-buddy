@@ -23,7 +23,7 @@
   队友伤害等需要远程调游戏函数的项不做。
 - AI 输出固定两行（中文字幕 + 「日：」日语朗读），split_reply 拆分；字幕等语音读完才关。
 - 退出游戏不提示（on_offline 传 None），进游戏的开播提示保留。
-- TTS：`gsv-tts-lite` 8791 `/infer`（本进程播放 WAV）→ GPT-SoVITS api_role 9880 `/ttsrole` → Windows SAPI 兜底。game-buddy 独立启动脚本负责 8791；工作助手不再代启动。
+- TTS：`gsv-tts-lite` 8791 `/infer`（本进程播放 WAV）→ GPT-SoVITS api_role 9880 `/ttsrole` → Windows SAPI 兜底。显式 provider（如 `gsv`）失败后也会落到 SAPI——机器人声也比整局哑掉强；服务端 500 的真实错误会读响应体写进 game_buddy.log。game-buddy 独立启动脚本负责 8791；工作助手不再代启动。8791 服务端 traceback 看 `python-tools/gsv_lite.err.log`（gsv_lite.bat 已重定向 stderr；隐藏窗口启动时只能靠它）。
 - 改完必须：`cd app && python selftest.py` 全绿再算完。
 - SourceMod 插件改动用 `install_l4d2.py` 重编译安装（游戏在 G 盘 SteamLibrary，路径写死在 config.json，别提交）。
 - **生命周期（2026-11-12 起 = 游戏进程驱动）**：chat-proxy `server/gameBuddy.mjs` 内置看守（`startGameBuddyWatcher`，8 秒轮询 tasklist）——检测到受支持的游戏进程（Sifu/GTA5传承版/FiveM/L4D2/MHW，名单在 `GAME_PROCESS_PATTERNS`）在跑就自动拉起 game-buddy+gsv-lite，游戏全部退出且这次是它拉起的就发 8796 quit。任务栏「陪玩程序」键只管闲时：游戏里按 stop 立即退出并抑制看守到本局结束；手动启动的实例游戏退出后不被收走。**「游戏陪玩-开机启动」登录任务已随此改动撤销**（游戏没开就不常驻）；本机要恢复常驻可用 `register-boot-task.ps1` 重新注册，但和看守语义冲突不建议。`start_game_buddy.bat` 仍是手动入口。
