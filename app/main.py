@@ -177,6 +177,23 @@ class BuddyApp:
         )
         self.speaker = Speaker(self.cfg.get("tts", {}))
 
+        # 先起无 GUI 依赖的后端口：游戏开机时 Tk/历史回放可能卡分钟级，
+        # 8797/8809 不等界面，桥接心跳即刻可通；回复在 ui/speak_q 排队等 Tk
+        try:
+            from autoshots import start_server
+
+            start_server(8797)
+        except Exception as e:  # noqa: BLE001
+            log(f"陪玩记录页不可用: {e}")
+
+        # ---- FiveM AI 陪玩人物口（fivem-ai-ped 资源直连，对话/字幕/语音复用本管线）----
+        try:
+            from aiped import start_server as aiped_start
+
+            aiped_start(self, 8809, log=log)
+        except Exception as e:  # noqa: BLE001
+            log(f"AI陪玩人物口不可用: {e}")
+
         import tkinter as tk
         from tkinter import font as tkfont
 
@@ -234,13 +251,18 @@ class BuddyApp:
             lines = self._chat_history_path.read_text(encoding="utf-8").splitlines()
         except OSError:
             lines = []
+        chunk = []
         for line in lines[-1000:]:
             try:
                 item = json.loads(line)
-                self._append_chat_history(item["role"], item["text"],
-                                          stamp=item["time"], persist=False)
+                chunk.append(f"{item['time']}  {item['role']}\n{item['text']}\n\n")
             except (ValueError, KeyError, TypeError):
                 continue
+        if chunk:
+            self.chat_history.config(state="normal")
+            self.chat_history.insert("end", "".join(chunk))
+            self.chat_history.config(state="disabled")
+            self.chat_history.see("end")
         self.entry_var = tk.StringVar()
         self.entry = tk.Entry(self.win, textvariable=self.entry_var,
                               font=("Microsoft YaHei", 13), width=42)
@@ -315,22 +337,6 @@ class BuddyApp:
         threading.Thread(target=self._tts_worker, daemon=True, name="gb-tts").start()
         threading.Thread(target=self._music_poll_loop, daemon=True,
                          name="gb-music").start()
-
-        # ---- 陪玩记录页（截图+台词存档查看）----
-        try:
-            from autoshots import start_server
-
-            start_server(8797)
-        except Exception as e:  # noqa: BLE001
-            log(f"陪玩记录页不可用: {e}")
-
-        # ---- FiveM AI 陪玩人物口（fivem-ai-ped 资源直连，对话/字幕/语音复用本管线）----
-        try:
-            from aiped import start_server as aiped_start
-
-            aiped_start(self, 8809, log=log)
-        except Exception as e:  # noqa: BLE001
-            log(f"AI陪玩人物口不可用: {e}")
 
         # ---- 自动巡视：每 N 分钟截图看一眼，主动说一句（游戏在线时）----
         # GLM 直连客户端无条件建（构造不做 I/O）：zcode 模式下热键看图也走它
