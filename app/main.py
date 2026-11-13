@@ -1563,6 +1563,24 @@ class BuddyApp:
                                       "seconds": msg.get("seconds")}))
                 self.speak_q.put((sub_id, ja))
                 continue
+            if cmd == "bili_msg":
+                # chat-proxy B站消息监听（私信/回复/艾特）推送：{"cmd":"bili_msg","text":"摘要"}
+                # 走 autochat → GLM 用人设口吻提醒（字幕+朗读），不进游戏对话历史。
+                bili_text = str(msg.get("text") or "")
+                if bili_text:
+                    prompt = (
+                        "你是用户的陪玩搭档。用户的B站刚收到新消息，内容如下：\n"
+                        f"{bili_text}\n"
+                        "像熟人一样用口语提醒用户：谁发来的、大概什么事；一两句说完别啰嗦；"
+                        "别用书面语、括号注释和 markdown。"
+                        "输出固定两行：第一行以「日：」开头写日语台词短句；"
+                        "第二行以「中：」开头写它的中文字幕翻译。"
+                    ) + JA_VOICE_STYLE
+                    self.jobs.put(("autochat", {
+                        "text": prompt, "img": "", "label": "B站消息",
+                        "record_presence": False,
+                    }))
+                continue
             if text:
                 self.ui.put(("text", text))
 
