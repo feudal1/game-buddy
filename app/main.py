@@ -97,6 +97,8 @@ def hotkey_loop(hotkeys: dict[int, tuple[int, list[int]]], ui: "queue.Queue") ->
 
     配置的键被其他程序占用（RegisterHotKey 返回失败）时自动试下一个候选，
     最终生效的键通过 ("hotkey_map", {id: 键字符}) 回报给 GUI。
+    退到候选键（或一个都没注册上）后每 5 秒重试配置键，抢回来再报一次——
+    离线热键桩（hotkey_stub.py）在陪玩上线时让位，靠这里把键接回来。
     """
     user32 = ctypes.windll.user32
     registered: dict[int, int] = {}
@@ -107,12 +109,11 @@ def hotkey_loop(hotkeys: dict[int, tuple[int, list[int]]], ui: "queue.Queue") ->
                 break
         if hid not in registered:
             log(f"热键 id={hid} 全部候选键注册失败（都被占用？）")
-    if not registered:
-        return
     ui.put(("hotkey_map", {hid: chr(vk) for hid, vk in registered.items()}))
     msg = ctypes.wintypes.MSG()
     pressed: dict[int, bool] = {}
     last_fire: dict[int, float] = {}
+    last_retry = time.monotonic()
 
     def fire(hid: int) -> None:
         now = time.monotonic()
@@ -123,8 +124,28 @@ def hotkey_loop(hotkeys: dict[int, tuple[int, list[int]]], ui: "queue.Queue") ->
 
     try:
         while True:
+            now = time.monotonic()
+            if now - last_retry >= 5.0:
+                last_retry = now
+                changed = False
+                for hid, (mods, vks) in hotkeys.items():
+                    want = vks[0]
+                    old = registered.get(hid)
+                    if old == want:
+                        continue
+                    if old is not None:
+                        user32.UnregisterHotKey(None, hid)
+                    if user32.RegisterHotKey(None, hid, mods, want):
+                        registered[hid] = want
+                        changed = True
+                        log(f"热键 id={hid} 抢回配置键 {chr(want)}")
+                    elif old is not None:
+                        user32.RegisterHotKey(None, hid, mods, old)
+                if changed:
+                    ui.put(("hotkey_map",
+                            {h: chr(v) for h, v in registered.items()}))
             # 游戏可能吞掉 WM_HOTKEY；同时检查按键上升沿，避免长按重复呼出。
-            for hid, vk in registered.items():
+            for hid, vk in list(registered.items()):
                 mods = hotkeys[hid][0]
                 down = bool(user32.GetAsyncKeyState(vk) & 0x8000)
                 for mask, modifier in ((MOD_CONTROL, 0x11), (MOD_ALT, 0x12),
@@ -1165,16 +1186,21 @@ class BuddyApp:
 
     def _autochat_call(self, text: str, img: str, label: str = "",
                        extra_imgs: list[str] | None = None, adaptive: bool = False,
-                       record_presence: bool = True) -> None:
+                       record_presence: bool = True,
+                       brain_note: str | None = None) -> None:
         """自动巡视 / 闲时看一眼：直连智谱 GLM（能看图），回复走现有字幕+语音管线。
 
         extra_imgs 跟在 img 后一起发（闲时看一眼的座位照），记录页只存 img；
         adaptive=True（闲时看一眼带座位图）时抽出回复里的「人：有/无」喂给 self.cadence
         调统一节奏；游戏里巡视 adaptive=False，调频靠这轮间隔里用户有没有说话（_patrol_once 喂）。
+        brain_note 非空（B站消息等通知）：回复成功后把原文+中文字幕并进
+        BuddyBrain 对话上下文，之后对话窗追问（谁发的/说的啥）AI 接得上——
+        只进 brain.history 上下文，不出现在窗口对话历史。
         """
         try:
             self._ai_busy += 1
-            self._autochat_call_inner(text, img, label, extra_imgs, adaptive, record_presence)
+            self._autochat_call_inner(text, img, label, extra_imgs, adaptive,
+                                      record_presence, brain_note)
         finally:
             self._ai_busy -= 1
             if label == IDLE_LOOK_LABEL:
@@ -1182,7 +1208,8 @@ class BuddyApp:
 
     def _autochat_call_inner(self, text: str, img: str, label: str,
                              extra_imgs: list[str] | None, adaptive: bool,
-                             record_presence: bool) -> None:
+                             record_presence: bool,
+                             brain_note: str | None = None) -> None:
         images = ([img] if img else []) + list(extra_imgs or [])
         model_label = ""
         try:
@@ -1208,6 +1235,9 @@ class BuddyApp:
         elif record_presence:
             reply, person_present = split_seen_marker(reply)
         zh, ja = split_reply(reply)
+        if brain_note:
+            self.brain.history.append({"role": "user", "content": brain_note})
+            self.brain.history.append({"role": "assistant", "content": zh})
         self._sub_seq += 1
         sub_id = self._sub_seq
         if model_label:
@@ -1286,7 +1316,8 @@ class BuddyApp:
                 for p in autochats:
                     self._autochat_call(p["text"], p.get("img", ""), p.get("label", ""),
                                         p.get("extra_imgs"), p.get("adaptive", False),
-                                        p.get("record_presence", True))
+                                        p.get("record_presence", True),
+                                        p.get("brain_note"))
                 continue
 
             # 优先级：截图问话 > 文字主动 > 自动巡视 > 战况事件 > 连麦续说
@@ -1298,7 +1329,8 @@ class BuddyApp:
             for p in autochats:
                 self._autochat_call(p["text"], p.get("img", ""), p.get("label", ""),
                                     p.get("extra_imgs"), p.get("adaptive", False),
-                                    p.get("record_presence", True))
+                                    p.get("record_presence", True),
+                                    p.get("brain_note"))
 
             now = time.time()
             if self.pending_events and self._screen_awake \
@@ -1579,7 +1611,14 @@ class BuddyApp:
                     self.jobs.put(("autochat", {
                         "text": prompt, "img": "", "label": "B站消息",
                         "record_presence": False,
+                        "brain_note": f"用户B站收到新消息：{bili_text}",
                     }))
+                continue
+            if cmd == "chat_input":
+                # 离线热键桩（app/hotkey_stub.py）：陪玩没跑时 Ctrl+Alt+G 拉起本进程
+                # 后由桩发这个命令 = 等价按下热键，弹出对话窗（窗内即完整历史）
+                log("收到 chat_input，弹对话窗")
+                self.ui.put(("hotkey", HK_INPUT))
                 continue
             if text:
                 self.ui.put(("text", text))
