@@ -1,10 +1,11 @@
 """Ctrl+Alt+G 离线热键桩：陪玩没跑时也接得住热键。
 
-- 陪玩（8796）不在线：桩注册 Ctrl+Alt+G；按下 → start-on-boot.ps1 拉起陪玩
-  （顺带 gsv-lite TTS）→ 等 8796 通了发 {"cmd":"chat_input"} 弹对话窗。
-  窗内即完整对话历史；chat-proxy 攒的 B站 pending 随后照常补播进历史。
+- 陪玩（8796）不在线：桩注册 Ctrl+Alt+G；按下 → 拉起
+  app/history_viewer.py 只读历史窗（不启动陪玩服务；8802 单实例，
+  已开着再按回前台）。窗内即完整对话历史（含 B站消息 AI 提醒行）。
 - 陪玩在线：桩不抢键，已注册就让位——陪玩本体 hotkey_loop 每 5 秒重试
-  抢回配置键。过渡期桩还占着键时按下，转发 chat_input 到 8796，等价按热键。
+  抢回配置键。过渡期桩还占着键时按下，转发 {"cmd":"chat_input"} 到
+  8796，等价按热键弹真对话窗。
 
 由 chat-proxy 拉起（ts-assistant server/gameBuddy.mjs
 startGameBuddyHotkeyStub，每分钟巡检自愈）；单实例靠命名互斥，
@@ -30,7 +31,6 @@ WM_QUIT = 0x0012
 ERROR_ALREADY_EXISTS = 183
 MOD_ALT, MOD_CONTROL, MOD_SHIFT = 0x1, 0x2, 0x4
 ALIVE_POLL_SEC = 2.0
-START_WAIT_SEC = 120.0
 
 
 def log(msg: str) -> None:
@@ -79,13 +79,11 @@ def send_chat_input() -> None:
         s.sendall(json.dumps({"cmd": "chat_input"}).encode("utf-8"))
 
 
-def start_buddy() -> None:
-    """和开机任务/任务栏启动键同一入口（顺带起 gsv-lite TTS）。"""
-    script = REPO_DIR / "start-on-boot.ps1"
+def open_history() -> None:
+    """拉起只读历史窗（不启动陪玩）；已开着时它收到 raise 自己回前台。"""
     subprocess.Popen(
-        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
-         "-File", str(script)],
-        cwd=str(REPO_DIR),
+        [sys.executable, str(APP_DIR / "history_viewer.py")],
+        cwd=str(APP_DIR),
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
@@ -109,32 +107,19 @@ def main() -> int:
         if now - last_fire < 0.25:
             return
         last_fire = now
-        if registered:
-            user32.UnregisterHotKey(None, HOTKEY_ID)
-            registered = False
         if alive():
-            # 过渡期（陪玩刚上线还没抢到键）：转发命令，等价按下热键弹对话窗
+            # 过渡期（陪玩刚上线还没抢到键）：让位 + 转发命令，等价按热键弹真对话窗
+            if registered:
+                user32.UnregisterHotKey(None, HOTKEY_ID)
+                registered = False
             try:
                 send_chat_input()
             except OSError as e:
                 log(f"转发 chat_input 失败: {e}")
             return
-        log("热键按下，陪玩不在线 -> 拉起")
-        try:
-            start_buddy()
-        except OSError as e:
-            log(f"拉起陪玩失败: {e}")
-            return
-        deadline = time.monotonic() + START_WAIT_SEC
-        while time.monotonic() < deadline and not alive():
-            time.sleep(1.0)
-        try:
-            # 8796 在 BuddyApp.__init__ 前就 bind，命令进 backlog 等 accept，
-            # Tk 起来后照样弹窗
-            send_chat_input()
-            log("已发 chat_input，对话窗弹出")
-        except OSError as e:
-            log(f"chat_input 发送失败: {e}")
+        # 陪玩不在线：只开只读历史窗，不启动陪玩服务（桩继续握着热键，连按置顶）
+        open_history()
+        log("热键按下，陪玩不在线 -> 弹只读历史窗")
 
     try:
         while True:

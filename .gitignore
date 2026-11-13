@@ -2,6 +2,7 @@ __pycache__/
 *.pyc
 app/game_buddy.log
 app/hotkey_stub.log
+app/history_viewer.log
 boot-status.log
 app/config.json
 app/smoke.out
