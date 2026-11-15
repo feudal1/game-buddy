@@ -22,6 +22,7 @@
   特征码来自 HunterPie/longinus 的 monster-hunter-world.yaml，大版本更新后失配要同步该文件）。
   队友伤害等需要远程调游戏函数的项不做。
 - AI 输出固定两行（中文字幕 + 「日：」日语朗读），split_reply 拆分；字幕等语音读完才关。
+- 角色卡（2026-11-15，`app/characters.py` + config `character` 键，默认 `mari` 伊落玛丽，可切 `kokkoro`）：卡片给 `voice_style`（「日：」口风提示，BuddyBrain system + 各 autochat prompt 共用）和 `tts` 配方（`gsv_preset` 8791 音色 / `gsv_infer` 子进程模型），垫底合并、config.json 显式键照压。换卡还要同步 `python-tools/game_buddy/config.yaml` 的 `gsv_character/gsv_gpt_model/gsv_sovits_model`（8791 常驻服务只认那份配置）并重启 8791。玛丽模型是社区 v2 现成包（`ptools/tts/mari_ckpt/`，非商用不入库），参照音 SchaleDB 官方语音 `mari_wav/27_UILobbyEnter1.wav`。
 - 退出游戏不提示（on_offline 传 None），进游戏的开播提示保留。
 - TTS：`gsv-tts-lite` 8791 `/infer`（本进程播放 WAV）→ GPT-SoVITS api_role 9880 `/ttsrole` → Windows SAPI 兜底。显式 provider（如 `gsv`）失败后也会落到 SAPI——机器人声也比整局哑掉强；服务端 500 的真实错误会读响应体写进 game_buddy.log。game-buddy 独立启动脚本负责 8791；工作助手不再代启动。8791 服务端 traceback 看 `python-tools/gsv_lite.err.log`（gsv_lite.bat 已重定向 stderr；隐藏窗口启动时只能靠它）。
 - 改完必须：`cd app && python selftest.py` 全绿再算完。

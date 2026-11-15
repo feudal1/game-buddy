@@ -5,6 +5,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+from characters import DEFAULT_CHARACTER, card as _character_card
+
 CONFIG_PATH = Path(__file__).with_name("config.json")
 
 DEFAULTS: dict[str, Any] = {
@@ -116,6 +118,9 @@ DEFAULTS: dict[str, Any] = {
     # 连麦循环（仅 ai_mode=proxy 时生效）：AI每段话读完后，读最新战况继续说
     # mode: always = 一直接着说；off = 不主动说话（默认，只回应热键唤起）
     "speak_loop": {"mode": "off", "min_gap_sec": 18},
+    # 角色卡（app/characters.py）：voice_style 口风提示 + tts 配方（gsv_preset/gsv_infer）。
+    # 换卡时 python-tools/game_buddy/config.yaml 的 gsv_* 也要同步（8791 常驻服务的模型）
+    "character": DEFAULT_CHARACTER,
     "persona": (
         "你是用户耳机里的求生之路2陪玩搭档，你能看到实时战况数据，"
         "你的每句话都会被直接朗读出来。"
@@ -142,6 +147,13 @@ def load() -> dict[str, Any]:
     # 旧版单热键字段 → hotkeys.input
     if "hotkey" in user and "input" not in (user.get("hotkeys") or {}):
         cfg["hotkeys"]["input"] = {**DEFAULTS["hotkeys"]["input"], **user["hotkey"]}
+    # 角色卡垫底合并：卡片值是默认实现，config.json 里显式写的键照压卡片
+    card = _character_card(cfg.get("character"))
+    if "voice_style" not in user:
+        cfg["voice_style"] = str(card.get("voice_style") or "")
+    for k, v in (card.get("tts") or {}).items():
+        if k not in (user.get("tts") or {}):
+            cfg["tts"][k] = v
     return cfg
 
 

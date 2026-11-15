@@ -201,7 +201,11 @@ class Speaker:
         # /infer 只合成返回 WAV，本进程播放 —— 输出设备跟着用户会话走，
         # 不受服务端启动时绑定的设备影响（服务端播放可能无声）
         url = self.cfg.get("gsv_url", "http://127.0.0.1:8791").rstrip("/") + "/infer"
-        body = json.dumps({"text": text}, ensure_ascii=False).encode("utf-8")
+        req_obj: dict = {"text": text}
+        # 角色卡给的音色预设名（gsv.py PRESETS）；不带时服务端用自己的 gsv_character
+        if self.cfg.get("gsv_preset"):
+            req_obj["preset"] = self.cfg["gsv_preset"]
+        body = json.dumps(req_obj, ensure_ascii=False).encode("utf-8")
         req = urllib.request.Request(url, data=body, method="POST",
                                      headers={"Content-Type": "application/json"})
         try:

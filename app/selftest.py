@@ -464,6 +464,29 @@ def main() -> None:
             except ValueError:
                 pass
             assert _cfgmod.CONFIG_PATH.read_text(encoding="utf-8") == "{坏的", "坏 JSON 不能被覆盖"
+
+            # 3.12e) 角色卡（characters.py + config "character"）：默认玛丽，卡片垫底合并
+            from characters import DEFAULT_CHARACTER, card as _card
+            assert "先生" in _card("mari")["voice_style"], "玛丽卡要称用户「先生」"
+            assert "主さま" in _card("kokkoro")["voice_style"], "可可萝卡要称用户「主さま」"
+            assert _card("不存在") is _card(DEFAULT_CHARACTER), "未知卡名回默认卡"
+            gi = _card("mari")["tts"]["gsv_infer"]
+            assert Path(gi["gpt_model"]).exists() and Path(gi["sovits_model"]).exists(), \
+                "玛丽模型文件缺失（mari_ckpt/）"
+            assert Path(gi["spk_audio"]).exists(), "玛丽参照音缺失（mari_wav/）"
+            _cfgmod.CONFIG_PATH.write_text('{"auto_chat_minutes": 1}', encoding="utf-8")
+            assert "先生" in _cfgmod.load()["voice_style"], "默认角色卡 = 玛丽"
+            _cfgmod.CONFIG_PATH.write_text('{"character": "kokkoro"}', encoding="utf-8")
+            k = _cfgmod.load()
+            assert "主さま" in k["voice_style"] and k["tts"]["gsv_preset"] == "kokkoro"
+            assert "kokkoro-e10" in k["tts"]["gsv_infer"]["gpt_model"]
+            _cfgmod.CONFIG_PATH.write_text(
+                '{"character": "mari", "voice_style": "自定义口风",'
+                ' "tts": {"gsv_preset": "amatsukaze"}}', encoding="utf-8")
+            m = _cfgmod.load()
+            assert m["voice_style"] == "自定义口风" and m["tts"]["gsv_preset"] == "amatsukaze", \
+                "config.json 显式键要压住卡片值"
+            assert "mari-e10" in m["tts"]["gsv_infer"]["gpt_model"], "没显式写的 tts 键仍吃卡片"
         finally:
             _cfgmod.CONFIG_PATH = real_cfg_path
 

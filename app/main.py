@@ -190,11 +190,14 @@ class BuddyApp:
         if not self.cfg.get("state_file"):
             log("state_file 未配置（先跑 install_l4d2.py）；仅手动对话可用")
 
+        # 角色卡口风（characters.py 选卡）：对话 system 和各 autochat prompt 共用
+        self.voice_style = str(self.cfg.get("voice_style") or JA_VOICE_STYLE)
         self.brain = BuddyBrain(
             self.cfg["chat_url"],
             self.cfg["persona"],
             self.cfg["context_reset_minutes"],
             provider=self.cfg.get("ai_provider", "free"),
+            voice_style=self.voice_style,
         )
         self.speaker = Speaker(self.cfg.get("tts", {}))
 
@@ -877,15 +880,14 @@ class BuddyApp:
             "record_presence": False,
         }))
 
-    @staticmethod
-    def _auto_game_prompt() -> str:
+    def _auto_game_prompt(self) -> str:
         return (
             "你是用户的游戏陪玩搭档，正看到用户的游戏画面。"
             "结合截图和实时战况，自然地说一两句口语：吐槽画面里正在发生的事、"
             "提醒危险或给一句建议；别复述数字、别列清单、别用书面语和 markdown。"
             "输出固定两行：第一行以「日：」开头写日语台词短句；"
             "第二行以「中：」开头写它的中文字幕翻译。"
-        ) + JA_VOICE_STYLE
+        ) + self.voice_style
 
     # ---------------- 简易机器人休眠联动 ----------------
 
@@ -1062,7 +1064,7 @@ class BuddyApp:
             "别复述数字、别列清单、别用书面语和 markdown。"
             "输出固定两行：第一行以「日：」开头写日语台词短句；"
             "第二行以「中：」开头写它的中文字幕翻译。"
-        ) + JA_VOICE_STYLE
+        ) + self.voice_style
         self.jobs.put(("autochat", {
             "text": prompt, "img": img, "label": IDLE_LOOK_LABEL,
             "record_presence": False,
@@ -1101,7 +1103,7 @@ class BuddyApp:
             "请像熟人一样自然地说一两句口语。"
             "输出固定两行：第一行以「日：」开头写日语台词短句；"
             "第二行以「中：」开头写它的中文字幕翻译。"
-        ) + JA_VOICE_STYLE
+        ) + self.voice_style
         self.jobs.put(("autochat", {
             "text": prompt, "img": img, "label": IDLE_LOOK_LABEL,
             "record_presence": False,
@@ -1178,7 +1180,7 @@ class BuddyApp:
             "结合截图和实时战况，口语回答/吐槽；别复述数字、别用书面语和 markdown。"
             "输出固定两行：第一行以「日：」开头写日语台词短句（供语音朗读）；"
             "第二行以「中：」开头写它的中文字幕翻译。"
-        ) + JA_VOICE_STYLE
+        ) + self.voice_style
         summary = state_summary_for(self._snapshot())
         if summary:
             prompt += f"\n\n[实时战况] {summary}"
@@ -1607,7 +1609,7 @@ class BuddyApp:
                         "别用书面语、括号注释和 markdown。"
                         "输出固定两行：第一行以「日：」开头写日语台词短句；"
                         "第二行以「中：」开头写它的中文字幕翻译。"
-                    ) + JA_VOICE_STYLE
+                    ) + self.voice_style
                     self.jobs.put(("autochat", {
                         "text": prompt, "img": "", "label": "B站消息",
                         "record_presence": False,

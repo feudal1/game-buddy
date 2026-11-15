@@ -12,6 +12,9 @@ import time
 import urllib.error
 import urllib.request
 
+from characters import DEFAULT_CHARACTER
+from characters import card as _character_card
+
 HISTORY_KEEP = 12  # 重置前最多带多少条历史（user+assistant 合计）
 
 # 每轮 user 消息末尾的格式提醒：system 里的两行约定会被长上下文/指令行冲淡，
@@ -23,18 +26,9 @@ _FORMAT_TAIL = (
 )
 
 # 「日：」朗读行是本体（先写日语，中文行是它的翻译字幕）。
-# 当前配音 = 《公主连结 Re:Dive》可可萝，写进 system 和 GLM 巡视 prompt，
-# 保证任何路径出来都是她的味道。
-JA_VOICE_STYLE = (
-    "日语台词直接用《公主连结Re:Dive》可可萝的口风写：称用户为「主さま」，"
-    "自称「わたくし」，温柔认真的小向导兼照料者口气，谦逊敬语"
-    "（〜せていただきます / 〜でございます / くださいまし），可带「ふふ」「♪」。"
-    "参考：「主さま、お待ちしておりました」"
-    "「お疲れのようですね。少しお休みになってはいかがでしょうか」"
-    "「何かあれば、わたくしをお呼びください」。"
-    "日语行是台词本体；中：行只做它的翻译字幕，意思严格一致、不加不减，"
-    "日语行里不出现日语以外的文字。"
-)
+# 人物口风由角色卡给（app/characters.py，config.json "character" 选卡，默认玛丽），
+# JA_VOICE_STYLE 只是默认卡的兜底——正常从 cfg["voice_style"] 进 BuddyBrain/prompt。
+JA_VOICE_STYLE = str(_character_card(DEFAULT_CHARACTER)["voice_style"])
 
 
 class AIOnlineError(RuntimeError):
@@ -205,10 +199,11 @@ class DirectGLM:
 
 class BuddyBrain:
     def __init__(self, chat_url: str, persona: str, reset_minutes: int = 60,
-                 provider: str = "free"):
+                 provider: str = "free", voice_style: str = ""):
         self.chat_url = chat_url
         self.persona = persona
         self.provider = provider
+        self.voice_style = voice_style or JA_VOICE_STYLE
         self.reset_sec = reset_minutes * 60
         self.history: list[dict] = []
         self._epoch = time.monotonic()
@@ -227,7 +222,7 @@ class BuddyBrain:
             "输出固定两行：第一行以「日：」开头写日语台词（供语音朗读，短句）；"
             "第二行以「中：」开头写它的中文字幕翻译（一两句口语）。"
             "日语是本体、中文只做翻译，意思严格一致。不要 markdown、不要括号注释。\n"
-        ) + JA_VOICE_STYLE
+        ) + self.voice_style
         if state:
             base += f"\n\n[实时战况] {state_summary_for(state)}"
         try:
