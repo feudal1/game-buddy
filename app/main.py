@@ -542,25 +542,60 @@ class BuddyApp:
 
     # ---------------- 输入窗 / 截图流 ----------------
 
+    def _queue_opening(self, game_cn: str) -> None:
+        """进游戏连上战况先开一次口（speak_loop=always 时由连麦开场顶替，别双说）。
+
+        走 autochat（zcode/swe 与普通模式都处理）：带一帧画面+实时战况，
+        record_presence=False——游戏里在场判断照旧靠用户说不说话，别让开场白喂节奏。"""
+        img = ""
+        try:
+            from snip import grab_screen_b64
+
+            img = grab_screen_b64()
+        except Exception as e:  # noqa: BLE001
+            log(f"进场截图失败: {e}")
+        prompt = (
+            f"你是用户的游戏陪玩搭档，用户刚进《{game_cn}》，你刚连上实时战况。"
+            "先开口打个招呼：结合画面和战况自然说一两句口语；"
+            "别复述数字、别列清单、别用书面语和 markdown。"
+            "输出固定两行：第一行以「日：」开头写日语台词短句；"
+            "第二行以「中：」开头写它的中文字幕翻译。"
+        ) + self.voice_style
+        summary = state_summary_for(self._snapshot())
+        if summary:
+            prompt += f"\n\n[实时战况] {summary}"
+        self.jobs.put(("autochat", {
+            "text": prompt, "img": img, "label": "进场",
+            "record_presence": False,
+        }))
+
     def _on_game_online(self) -> None:
         self.ui.put(("notice", "🎮 求生之路2 · 数据已连接"))
         if getattr(self, "_loop_mode", "always") == "always":
             self.jobs.put(("voice_done", None))  # 连麦模式开场
+        else:
+            self._queue_opening("求生之路2")
 
     def _on_mhw_online(self) -> None:
         self.ui.put(("notice", "🎮 怪物猎人：世界 · 数据已连接"))
         if getattr(self, "_loop_mode", "always") == "always":
             self.jobs.put(("voice_done", None))  # 连麦模式开场
+        else:
+            self._queue_opening("怪物猎人：世界")
 
     def _on_gta5_online(self) -> None:
         self.ui.put(("notice", "🎮 GTA5 剧情模式 · 数据已连接"))
         if getattr(self, "_loop_mode", "always") == "always":
             self.jobs.put(("voice_done", None))
+        else:
+            self._queue_opening("GTA5 剧情模式")
 
     def _on_re4_online(self) -> None:
         self.ui.put(("notice", "🎮 生化危机4：重制版 · 数据已连接"))
         if getattr(self, "_loop_mode", "always") == "always":
             self.jobs.put(("voice_done", None))
+        else:
+            self._queue_opening("生化危机4：重制版")
 
     def _toggle_input(self) -> None:
         self._show_input(snip_mode=False)
