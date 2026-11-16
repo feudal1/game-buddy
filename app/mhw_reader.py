@@ -378,7 +378,10 @@ class MhwWatcher(threading.Thread):
 
 def mhw_state_summary(state: dict) -> str:
     """MHW 状态摘要（给 LLM 的中文行）。"""
-    parts = [f"本节已讨伐:{state.get('session_slain', 0)}只"]
+    parts = [
+        "游戏:怪物猎人:世界",
+        f"本节已讨伐:{state.get('session_slain', 0)}只",
+    ]
     monsters = state.get("monsters") or []
     for m in monsters:
         hp = m.get("hp")

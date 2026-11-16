@@ -140,6 +140,7 @@ def state_summary(state: dict) -> str:
     totals = state.get("totals") or {}
     mapt = state.get("map_totals") or {}
     parts = [
+        "游戏:求生之路2",
         f"章节:{state.get('map', '?')}",
         f"今晚累计:普感{totals.get('commons', 0)} 特感{totals.get('specials', 0)} "
         f"爆头{totals.get('headshots', 0)} 女妖{totals.get('witch', 0)} 坦克{totals.get('tank', 0)}",
