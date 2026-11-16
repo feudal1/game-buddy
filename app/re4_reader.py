@@ -1,8 +1,8 @@
 """生化危机4：重制版数据源：轮询 REFramework Lua 探针写的状态 JSON。
 
 插件侧（plugin/re4_game_state.lua）：REFramework autorun 每秒采样
-chainsaw.CharacterManager/InventoryManager/EquipmentManager 写
-%TEMP%/re4_game_buddy_state.json（心跳 + 差分事件）。
+chainsaw.CharacterManager/InventoryManager/EquipmentManager 写游戏根目录
+re4_game_buddy_state.json（沙箱无 os.getenv，相对路径 CWD=游戏目录）。
 本模块只提供 RE4 的事件表与战况摘要，轮询逻辑完全复用 watcher.Watcher。
 """
 from __future__ import annotations

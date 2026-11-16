@@ -1,9 +1,10 @@
 -- game-buddy 陪玩数据源（生化危机4：重制版 / REFramework autorun）
--- 每秒把战况 JSON 写 %TEMP%\re4_game_buddy_state.json；
+-- 每秒把战况 JSON 写游戏根目录 re4_game_buddy_state.json
+-- （REFramework 沙箱没有 os.getenv，CWD 就是游戏目录）；
 -- game-buddy 按 mtime 停更 >20s 判下线，事件带单调 seq 消费端去重。
 -- 只读不改：本脚本不碰任何游戏数据（不写血量、不调 spawn）。
 
-local OUT_PATH = (os.getenv("TEMP") or ".") .. "\\re4_game_buddy_state.json"
+local OUT_PATH = "re4_game_buddy_state.json"
 local OUT_TMP = OUT_PATH .. ".tmp"
 local TICK_SEC = 1.0
 

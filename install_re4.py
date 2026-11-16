@@ -8,7 +8,8 @@
 做什么：
   1. 检查游戏目录里已有 REFramework（dinput8.dll + reframework\\ 目录）
   2. 复制 plugin/re4_game_state.lua → reframework\\autorun\\game_buddy_state.lua
-  3. 把状态文件路径（%TEMP%\\re4_game_buddy_state.json）写进 app/config.json 的 re4.state_file
+  3. 把状态文件路径（游戏根目录\\re4_game_buddy_state.json）写进 app/config.json 的 re4.state_file
+     （REFramework 沙箱没有 os.getenv，探针按 CWD=游戏目录写相对路径）
 
 探针只读不写游戏数据，REFramework 没装时按提示装 RE4.zip 版即可。重跑安全（覆盖升级）。
 """
@@ -71,11 +72,9 @@ def find_game_dir() -> Path | None:
     return None
 
 
-def state_file_path() -> Path:
-    """探针在 %TEMP% 写盘，游戏目录保持干净。"""
-    import os
-
-    return Path(os.environ.get("TEMP", ".")) / STATE_NAME
+def state_file_path(game_dir: Path) -> Path:
+    """探针在 REFramework 沙箱里写相对路径（CWD=游戏目录），落在游戏根目录。"""
+    return game_dir / STATE_NAME
 
 
 def update_config(state_file: Path) -> None:
@@ -136,12 +135,12 @@ def main() -> None:
     log(f"探针安装: reframework\\autorun\\{AUTORUN_NAME}")
 
     # 3) 配置
-    update_config(state_file_path())
+    update_config(state_file_path(game_dir))
 
     print()
     print("完成。验证步骤：")
     print("  1. Steam 启动 RE4 Remake → 进游戏（标题画面不采，进关卡才写盘）")
-    print(f"  2. {state_file_path()} 每秒刷新")
+    print(f"  2. {state_file_path(game_dir)} 每秒刷新")
     print("  3. 双击 start_game_buddy.bat，字幕出「生化危机4：重制版 · 数据已连接」")
     print("  4. 探针异常看游戏内 REFramework Console（Insert 键）里 [game-buddy] 行")
 
