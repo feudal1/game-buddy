@@ -30,7 +30,7 @@
   杀怪里程碑/换武器/弹药见底/大群涌出；强敌=max_hp≥1万）。敌人名只能拿到类型短名（如 Ch4faz0），
   中文映射要补的话改 re4_reader.py 或 lua 里的 KIND_CN；武器弹药字段名是 pcall 候选式，
   显示「?」时用 REFramework Object Explorer 看 chainsaw.WeaponItem 真方法名补进 call_any。
-- AI 输出双语行对（每段「日：」日语朗读 + 「中：」中文字幕，一次可多段），`split_reply_segments` 拆段 → `_emit_segments` 只发首段、余段进 `_seg_pending`，`_tts_worker` 每读完一段停 `seg_gap_sec`（默认 10s）再排下一段（字幕+朗读逐段来，整组读完才发 voice_done）；`split_reply` 仍是合并兼容包装（落盘/历史用）。单段字幕等语音读完才关。
+- AI 输出双语行对（每段「日：」日语朗读 + 「中：」中文字幕，一次可多段），`split_reply_segments` 拆段 → `_emit_segments` 只发首段、余段进 `_seg_pending`，`_tts_worker` 每读完一段停 `seg_gap_sec`（**2026-11-16 本机定 180s**——一次十几段铺满半小时省 LLM 调用）再排下一段（字幕+朗读逐段来，整组读完才发 voice_done；**`_seg_pending` 有积压时 `_buddy_loop`/战况事件下一轮推后**，用户开口 `_user_spoke` 清空积压+speak_q 队列当打断，历史只记已上字幕的段）；`split_reply` 仍是合并兼容包装（落盘/历史用）。单段字幕等语音读完才关。
 - 角色卡（2026-11-15，`app/characters.py` + config `character` 键，默认 `mari` 伊落玛丽，可切 `kokkoro`）：卡片给 `voice_style`（「日：」口风提示，BuddyBrain system + 各 autochat prompt 共用）和 `tts` 配方（`gsv_preset` 8791 音色 / `gsv_infer` 子进程模型），垫底合并、config.json 显式键照压。换卡还要同步 `python-tools/game_buddy/config.yaml` 的 `gsv_character/gsv_gpt_model/gsv_sovits_model`（8791 常驻服务只认那份配置）并重启 8791。玛丽模型是社区 v2 现成包（`ptools/tts/mari_ckpt/`，非商用不入库），参照音 SchaleDB 官方语音 `mari_wav/27_UILobbyEnter1.wav`。
 - 退出游戏不提示（on_offline 传 None），进游戏的开播提示保留；speak_loop≠always 时还会排一条「进场」autochat（截图+战况开场白，`_queue_opening`，always 由连麦开场顶替）。
 - TTS：`gsv-tts-lite` 8791 `/infer`（本进程播放 WAV）→ GPT-SoVITS api_role 9880 `/ttsrole` → Windows SAPI 兜底。显式 provider（如 `gsv`）失败后也会落到 SAPI——机器人声也比整局哑掉强；服务端 500 的真实错误会读响应体写进 game_buddy.log。game-buddy 独立启动脚本负责 8791；工作助手不再代启动。8791 服务端 traceback 看 `python-tools/gsv_lite.err.log`（gsv_lite.bat 已重定向 stderr；隐藏窗口启动时只能靠它）。

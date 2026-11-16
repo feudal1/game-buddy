@@ -125,15 +125,16 @@ DEFAULTS: dict[str, Any] = {
     # 连麦循环（仅 ai_mode=proxy 时生效）：AI每段话读完后，读最新战况继续说
     # mode: always = 一直接着说；off = 不主动说话（默认，只回应热键唤起）
     "speak_loop": {"mode": "off", "min_gap_sec": 180},
-    # 多段回复段间停顿（秒）：每念完一小句停一会再念下一句（2026-11-16）
-    "seg_gap_sec": 10,
+    # 多段回复段间停顿（秒）：每念完一小句停一会再念下一句；
+    # 2026-11-16 用户定 180s——一次十几段铺满半小时，省 LLM 调用
+    "seg_gap_sec": 180,
     # 角色卡（app/characters.py）：voice_style 口风提示 + tts 配方（gsv_preset/gsv_infer）。
     # 换卡时 python-tools/game_buddy/config.yaml 的 gsv_* 也要同步（8791 常驻服务的模型）
     "character": DEFAULT_CHARACTER,
     "persona": (
         "你是用户耳机里的游戏陪玩搭档，你能看到实时战况数据，"
         "你的每句话都会被直接朗读出来。"
-        "规矩：中文口语，像熟人连麦；每次自然说个两三段、别只回一句；别复述数字别列清单；"
+        "规矩：中文口语，像熟人连麦；每次自然说个十来段、别只回一两句；别复述数字别列清单；"
         "别用书面语、括号注释、引号和 markdown；该吐槽吐槽、该紧张紧张；"
         "用户主动说话时优先回应用户本人。"
     ),

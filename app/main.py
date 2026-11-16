@@ -581,10 +581,10 @@ class BuddyApp:
             log(f"进场截图失败: {e}")
         prompt = (
             f"你是用户的游戏陪玩搭档，用户刚进《{game_cn}》，你刚连上实时战况。"
-            "先开口打个招呼：结合画面和战况自然说个两三段口语；"
+            "先开口打个招呼：结合画面和战况自然说个十来段口语；"
             "别复述数字、别列清单、别用书面语和 markdown。"
             "输出双语行对：每段一组——「日：」开头写日语台词短句（供语音朗读），"
-            "下一行「中：」开头写它的中文字幕翻译；一次回复一般写两三组。"
+            "下一行「中：」开头写它的中文字幕翻译；一次回复可以写十几组。"
         ) + self.voice_style
         summary = state_summary_for(self._snapshot())
         if summary:
@@ -995,6 +995,12 @@ class BuddyApp:
                 self._reschedule(retry_in=30)
             if now < self._next_look_at:
                 continue
+            if self._seg_pending:
+                # 上次回复的多段还没念完（一段 seg_gap，十几段能铺半小时）：
+                # 等念完再约下一轮，别对着还没消化的回复堆 LLM 调用
+                self._reschedule(retry_in=len(self._seg_pending)
+                                 * float(self.cfg.get("seg_gap_sec", 10) or 0))
+                continue
             if self._game_online():
                 if not self._auto_chat_on:
                     continue
@@ -1046,10 +1052,10 @@ class BuddyApp:
     def _auto_game_prompt(self) -> str:
         return (
             "你是用户的游戏陪玩搭档，正看到用户的游戏画面。"
-            "结合截图和实时战况，自然地说个两三段口语：吐槽画面里正在发生的事、"
+            "结合截图和实时战况，自然地说个十来段口语：吐槽画面里正在发生的事、"
             "提醒危险或给一句建议；别复述数字、别列清单、别用书面语和 markdown。"
             "输出双语行对：每段一组——「日：」开头写日语台词短句（供语音朗读），"
-            "下一行「中：」开头写它的中文字幕翻译；一次回复一般写两三组。"
+            "下一行「中：」开头写它的中文字幕翻译；一次回复可以写十几组。"
         ) + self.voice_style
 
     # ---------------- 简易机器人休眠联动 ----------------
@@ -1139,8 +1145,18 @@ class BuddyApp:
 
         对话后切到高活跃度，每次说话继续缩短间隔，最快一分钟；
         同时记下「说过话」，游戏里下一轮巡视以此为调频依据（不看摄像头）。
+        用户开口 = AI 让路：丢掉还没念的段（历史只记已上字幕的部分），
+        当前正在念的一句放完自然收尾。
         """
         self._user_spoke_recently = True
+        if self._seg_pending:
+            log(f"用户说话，丢弃 {len(self._seg_pending)} 段未读回复")
+            self._seg_pending.clear()
+        try:
+            while True:
+                self.speak_q.get_nowait()
+        except queue.Empty:
+            pass
         if not (self._auto_chat_on or self._idle_on):
             return
         if self._activity_level != "high":
@@ -1252,10 +1268,10 @@ class BuddyApp:
             seen = "这是他的屏幕截图。"
         prompt = (
             "你是用户的陪玩搭档。" + seen +
-            "像熟人一样自然地说个两三段口语：搭话或吐槽他正在干的事；"
+            "像熟人一样自然地说个十来段口语：搭话或吐槽他正在干的事；"
             "别复述数字、别列清单、别用书面语和 markdown。"
             "输出双语行对：每段一组——「日：」开头写日语台词短句（供语音朗读），"
-            "下一行「中：」开头写它的中文字幕翻译；一次回复一般写两三组。"
+            "下一行「中：」开头写它的中文字幕翻译；一次回复可以写十几组。"
         ) + self.voice_style
         self.jobs.put(("autochat", {
             "text": prompt, "img": img, "label": IDLE_LOOK_LABEL,
@@ -1292,9 +1308,9 @@ class BuddyApp:
         self._reschedule()
         prompt = (
             "你是用户的陪玩搭档，用户现在没在打游戏。这张照片是桌边摄像头拍到的现场。"
-            "请像熟人一样自然地说个两三段口语。"
+            "请像熟人一样自然地说个十来段口语。"
             "输出双语行对：每段一组——「日：」开头写日语台词短句（供语音朗读），"
-            "下一行「中：」开头写它的中文字幕翻译；一次回复一般写两三组。"
+            "下一行「中：」开头写它的中文字幕翻译；一次回复可以写十几组。"
         ) + self.voice_style
         self.jobs.put(("autochat", {
             "text": prompt, "img": img, "label": IDLE_LOOK_LABEL,
@@ -1367,11 +1383,11 @@ class BuddyApp:
         if question.strip():
             prompt += f"用户的问题：{question.strip()}"
         else:
-            prompt += "看看画面里正在发生什么，主动说个两三段。"
+            prompt += "看看画面里正在发生什么，主动说个十来段。"
         prompt += (
             "结合截图和实时战况，口语回答/吐槽；别复述数字、别用书面语和 markdown。"
             "输出双语行对：每段一组——「日：」开头写日语台词短句（供语音朗读），"
-            "下一行「中：」开头写它的中文字幕翻译；一次回复一般写两三组。"
+            "下一行「中：」开头写它的中文字幕翻译；一次回复可以写十几组。"
         ) + self.voice_style
         summary = state_summary_for(self._snapshot())
         if summary:
@@ -1523,6 +1539,7 @@ class BuddyApp:
 
             now = time.time()
             if self.pending_events and self._screen_awake \
+                    and not self._seg_pending \
                     and now - self.last_auto >= auto_gap:
                 events, self.pending_events = self.pending_events, []
                 self.last_auto = now
@@ -1648,7 +1665,7 @@ class BuddyApp:
         if self.pending_events:
             events, self.pending_events = self.pending_events, []
             return "（战况）" + "；".join(events)
-        return "（接着聊）结合最新战况自然接个两三段，别重复刚才说过的内容"
+        return "（接着聊）结合最新战况自然接个十来段，别重复刚才说过的内容"
 
     def _game_online(self) -> bool:
         if self.mhw is not None and self.mhw.is_online():
@@ -1734,12 +1751,10 @@ class BuddyApp:
             if self._seg_pending:
                 # 多段回复：这段读完排下一段（字幕+朗读）；整组读完才发
                 # voice_done（连麦续说按整组算一拍）。本段字幕由下段 text 顶掉。
-                if spoken:
-                    # 每念完一小句停一会再念下一句（用户要求段间停顿）
-                    time.sleep(float(self.cfg.get("seg_gap_sec", 1.5) or 0))
-                elif self._screen_awake:
-                    # 字幕模式（TTS 失败/本段无日语）：留点停留时间让人读完再换下段
-                    time.sleep(2.5)
+                if self._screen_awake:
+                    # 每念完/显示完一小句停 seg_gap 再换段（用户定的节拍；
+                    # 息屏锁屏没人看/听，直接跳过不拖时间）
+                    time.sleep(float(self.cfg.get("seg_gap_sec", 10) or 0))
                 seg = self._seg_pending.popleft()
                 nxt_id = self._next_sub_id()
                 self.ui.put(("text", {
