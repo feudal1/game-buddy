@@ -1724,9 +1724,10 @@ class BuddyApp:
 
     def _emit_segments(self, segments: list[tuple[str, str]], *,
                        model_label: str = "", source: str | None = None) -> int:
-        """AI 一次多段回复：逐段上字幕+朗读。只把第一段立刻发出去，其余进
+        """AI 一次多段回复：逐段上字幕+朗读。只把第一段排进 speak_q，其余进
         _seg_pending，_tts_worker 每读完一段排下一段（speak_q 串行天然保序）。
-        字幕=中文，语音=日语；字幕等语音读完才关。返回首段 sub_id。"""
+        字幕事件由 worker 在轮到该段朗读时才发（字幕和读的时候一起出现，
+        不提前显示）；字幕=中文，语音=日语；字幕等语音读完才关。返回首段 sub_id。"""
         segs = [(str(zh or "").strip(), str(ja or "").strip())
                 for zh, ja in segments if str(zh or ja or "").strip()]
         if not segs:
@@ -1738,17 +1739,29 @@ class BuddyApp:
         sub_id = self._next_sub_id()
         if model_label:
             self._last_model = model_label
-        self.ui.put(("text", {"text": zh, "sub_id": sub_id,
-                              "wait_voice": bool(ja), "model": model_label,
-                              "source": source}))
-        self.speak_q.put((sub_id, ja))
+        self.speak_q.put({"sub_id": sub_id, "ja": ja, "zh": zh,
+                          "model": model_label, "source": source})
         return sub_id
 
     # ---------------- TTS 线程：读完才算完 ----------------
 
     def _tts_worker(self) -> None:
         while True:
-            sub_id, text = self.speak_q.get()
+            item = self.speak_q.get()
+            if isinstance(item, dict):
+                sub_id = item.get("sub_id")
+                text = str(item.get("ja") or "")
+                zh = str(item.get("zh") or "")
+                model = str(item.get("model") or "")
+                source = item.get("source")
+                seconds = item.get("seconds")
+            else:  # 兼容旧 (sub_id, ja) 元组
+                sub_id, text = item
+                zh, model, source, seconds = "", "", None, None
+            # 字幕随这段朗读开始才上屏：提前上屏会让字幕比语音早出现一大截
+            self.ui.put(("text", {"text": zh, "sub_id": sub_id,
+                                  "wait_voice": bool(text), "model": model,
+                                  "source": source, "seconds": seconds}))
             # 息屏/锁屏中不念（screen_pause）：正在念的念完，排队的跳过；
             # sub_timer + voice_done 照发，字幕照常定时收起、连麦节拍不断
             spoken = bool(text) and self._screen_awake \
@@ -1765,12 +1778,10 @@ class BuddyApp:
                     time.sleep(float(self.cfg.get("seg_gap_sec", 10) or 0))
                 seg = self._seg_pending.popleft()
                 nxt_id = self._next_sub_id()
-                self.ui.put(("text", {
-                    "text": seg["zh"], "sub_id": nxt_id,
-                    "wait_voice": bool(seg["ja"]),
-                    "model": seg.get("model", ""),
-                    "source": seg.get("source")}))
-                self.speak_q.put((nxt_id, seg["ja"]))
+                self.speak_q.put({"sub_id": nxt_id, "ja": seg["ja"],
+                                  "zh": seg["zh"],
+                                  "model": seg.get("model", ""),
+                                  "source": seg.get("source")})
                 continue
             if spoken:
                 # 读完了 → 关这条字幕，并通知连麦循环读取最新战况继续生成
@@ -1834,14 +1845,12 @@ class BuddyApp:
                 continue
             if cmd == "say":
                 # 外部系统播报：{"cmd":"say","text":"中文字幕","ja":"日语朗读","seconds":N}
-                # 与 AI 回复同一路径：字幕等语音读完才收起，ja 为空则定时收起。
+                # 与 AI 回复同一路径：字幕随朗读开始才上屏、等读完才收起，ja 为空则定时收起。
                 sub_id = self._next_sub_id()
-                zh = str(msg.get("text") or "")
-                ja = str(msg.get("ja") or "")
-                self.ui.put(("text", {"text": zh, "sub_id": sub_id,
-                                      "wait_voice": bool(ja),
-                                      "seconds": msg.get("seconds")}))
-                self.speak_q.put((sub_id, ja))
+                self.speak_q.put({"sub_id": sub_id,
+                                  "ja": str(msg.get("ja") or ""),
+                                  "zh": str(msg.get("text") or ""),
+                                  "seconds": msg.get("seconds")})
                 continue
             if cmd == "bili_msg":
                 # chat-proxy B站消息监听（私信/回复/艾特）推送：{"cmd":"bili_msg","text":"摘要"}
