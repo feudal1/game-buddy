@@ -403,6 +403,19 @@ def main() -> None:
         assert resolve_watch_window({"type": "screen"}) == (None, ""), \
             "整屏模式不该去解析窗口"
 
+        # 进游戏自动切游戏窗口：game_window / grab_game_window_only_b64
+        # （无游戏进程时应返回空而不是回落整屏，回落与否由调用方决定）
+        from snip import game_window, grab_game_window_only_b64
+
+        gw = game_window()
+        assert gw is None or {"hwnd", "exe", "title", "rect"} <= set(gw), \
+            "game_window 应返回 hwnd/exe/title/rect 或 None"
+        gimg, gtitle = grab_game_window_only_b64()
+        if gw is None:
+            assert gimg == "" and gtitle == "", "没游戏窗口应返回空（不回落整屏）"
+        else:
+            assert _b64mod.b64decode(gimg)[:3] == b"\xff\xd8\xff", "有游戏窗口应出 JPEG"
+
         from aiclient import DirectGLM as _DirectGLM
 
         glm_bad = _DirectGLM(base_url="http://127.0.0.1:1", model="m",

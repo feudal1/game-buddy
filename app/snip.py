@@ -136,17 +136,27 @@ def _enum_top_windows() -> list[dict]:
     return wins
 
 
+def game_window() -> dict | None:
+    """屏上在跑的受支持游戏窗口：{hwnd, exe, title, rect}，没有返回 None。
+
+    只要求进程窗口在屏上（可见、未最小化），不要求战况数据已连上——
+    「进游戏自动切游戏窗口给AI看」按这个信号走，比 _game_online() 宽。
+    """
+    for w in _enum_top_windows():
+        exe = w["exe"]
+        if exe and (exe in _GAME_EXE_NAMES or exe.startswith("fivem")) and w["rect"]:
+            return w
+    return None
+
+
 def _game_window_rect() -> tuple[int, int, int, int] | None:
     """找受支持游戏主窗口的屏幕矩形 (left, top, right, bottom)。
 
     枚举顶层可见窗口 → 进程名匹配游戏 exe → GetWindowRect。
     找不到/最小化（IsIconic，rect 会是 -32000）返回 None。
     """
-    for w in _enum_top_windows():
-        exe = w["exe"]
-        if exe and (exe in _GAME_EXE_NAMES or exe.startswith("fivem")) and w["rect"]:
-            return w["rect"]
-    return None
+    w = game_window()
+    return w["rect"] if w else None
 
 
 def list_app_windows() -> list[dict]:
@@ -214,6 +224,21 @@ def grab_screen_b64() -> str:
     from PIL import ImageGrab
 
     return _grab_resized_b64(ImageGrab.grab(all_screens=True))
+
+
+def grab_game_window_only_b64() -> tuple[str, str]:
+    """屏上有受支持游戏窗口 → (JPEG base64, 窗口标题)；没有 → ("", "")。
+
+    与 grab_game_screen_b64 的区别是找不到游戏窗口不回落整屏，
+    让调用方自己决定下一步（闲时看：游戏窗 > 所选应用窗 > 整屏）。
+    """
+    w = game_window()
+    if not w or not w["rect"]:
+        return "", ""
+    from PIL import ImageGrab
+
+    return (_grab_resized_b64(ImageGrab.grab(bbox=w["rect"], all_screens=True)),
+            w["title"])
 
 
 def grab_game_screen_b64() -> str:
