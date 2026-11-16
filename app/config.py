@@ -44,7 +44,7 @@ DEFAULTS: dict[str, Any] = {
     },
     "subtitle": {
         "font_size": 22,
-        "show_seconds": 30,
+        "show_seconds": 15,
         "x": None,  # None = 底部居中，拖动后记忆
         "y": None,
     },

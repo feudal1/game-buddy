@@ -524,9 +524,9 @@ class BuddyApp:
         if self._hide_job:
             self.root.after_cancel(self._hide_job)
             self._hide_job = None
-        # 一句话显示超 show_seconds(30s) 直接消失——等语音的段也一样硬上限；
+        # 一句话显示超 show_seconds(15s) 直接消失——等语音的段也一样硬上限；
         # 提前读完仍由 sub_hide 关（+5s 停留），定时器只是兜底
-        show_sec = seconds if seconds is not None else sub.get("show_seconds", 30)
+        show_sec = seconds if seconds is not None else sub.get("show_seconds", 15)
         self._hide_job = self.root.after(int(show_sec * 1000), self.hide_subtitle)
 
     def _hide_subtitle_if(self, sub_id: int | None) -> None:
@@ -541,7 +541,7 @@ class BuddyApp:
             return
         if self._hide_job:
             return
-        show_sec = float(self.cfg["subtitle"].get("show_seconds", 30))
+        show_sec = float(self.cfg["subtitle"].get("show_seconds", 15))
         self._hide_job = self.root.after(int(show_sec * 1000), self.hide_subtitle)
 
     def hide_subtitle(self) -> None:
