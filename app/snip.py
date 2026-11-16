@@ -65,11 +65,85 @@ def snip_screen(root) -> tuple[str, int, int] | None:
     return (b64, result.get("w", 0), result.get("h", 0)) if b64 else None
 
 
+# 受支持的游戏进程名（找主窗口用，与 ts-assistant gameBuddy.mjs 名单保持一致；
+# fivem* 按前缀匹配）。加新游戏时同步两边。
+_GAME_EXE_NAMES = (
+    "left4dead2.exe", "monsterhunterworld.exe", "re4.exe",
+    "gta5.exe", "gta5_enhanced.exe", "gta5_enhanced_be.exe",
+    "sifu-win64-shipping.exe",
+)
+
+
+def _game_window_rect() -> tuple[int, int, int, int] | None:
+    """找受支持游戏主窗口的屏幕矩形 (left, top, right, bottom)。
+
+    枚举顶层可见窗口 → 进程名匹配游戏 exe → GetWindowRect。
+    找不到/最小化（IsIconic，rect 会是 -32000）返回 None。
+    """
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.windll.user32
+    kernel32 = ctypes.windll.kernel32
+    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    found: dict = {}
+
+    def pid_exe_name(pid: int) -> str:
+        h = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if not h:
+            return ""
+        try:
+            buf = ctypes.create_unicode_buffer(260)
+            size = wintypes.DWORD(260)
+            if kernel32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)):
+                return buf.value.rsplit("\\", 1)[-1].lower()
+        finally:
+            kernel32.CloseHandle(h)
+        return ""
+
+    WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+    def cb(hwnd, _lp):
+        if not user32.IsWindowVisible(hwnd) or user32.IsIconic(hwnd):
+            return True
+        pid = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        name = pid_exe_name(pid.value)
+        if name and (name in _GAME_EXE_NAMES or name.startswith("fivem")):
+            r = wintypes.RECT()
+            if user32.GetWindowRect(hwnd, ctypes.byref(r)):
+                found["rect"] = (r.left, r.top, r.right, r.bottom)
+                return False
+        return True
+
+    user32.EnumWindows(WNDENUMPROC(cb), 0)
+    return found.get("rect")
+
+
 def grab_screen_b64() -> str:
     """全屏抓一张 JPEG base64（自动巡视用；不弹窗，可在任意线程调用）。"""
-    from PIL import Image, ImageGrab
+    from PIL import ImageGrab
 
-    img = ImageGrab.grab(all_screens=True)
+    return _grab_resized_b64(ImageGrab.grab(all_screens=True))
+
+
+def grab_game_screen_b64() -> str:
+    """只截游戏窗口所在区域：多屏时不把另一个显示器也塞给 AI。
+
+    找到游戏主窗口就按窗口矩形抓（窗口化只给窗口内容，全屏=游戏那块屏）；
+    找不到（没在跑/最小化）回落整虚拟屏，保旧行为。
+    """
+    from PIL import ImageGrab
+
+    rect = _game_window_rect()
+    if rect:
+        return _grab_resized_b64(ImageGrab.grab(bbox=rect, all_screens=True))
+    return _grab_resized_b64(ImageGrab.grab(all_screens=True))
+
+
+def _grab_resized_b64(img) -> str:
+    from PIL import Image
+
     if img.width > 1280:
         ratio = 1280 / img.width
         img = img.resize((1280, int(img.height * ratio)), Image.Resampling.LANCZOS)

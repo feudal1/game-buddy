@@ -549,9 +549,9 @@ class BuddyApp:
         record_presence=False——游戏里在场判断照旧靠用户说不说话，别让开场白喂节奏。"""
         img = ""
         try:
-            from snip import grab_screen_b64
+            from snip import grab_game_screen_b64
 
-            img = grab_screen_b64()
+            img = grab_game_screen_b64()
         except Exception as e:  # noqa: BLE001
             log(f"进场截图失败: {e}")
         prompt = (
@@ -745,8 +745,9 @@ class BuddyApp:
 
     def _send_long_input(self, text: str) -> None:
         try:
-            from snip import grab_screen_b64
-            self._snip_pending = grab_screen_b64()
+            from snip import grab_game_screen_b64, grab_screen_b64
+            self._snip_pending = (grab_game_screen_b64() if self._game_online()
+                                  else grab_screen_b64())
         except Exception as e:
             log(f"截图失败，继续文字对话: {e}")
             self.entry_var.set("")
@@ -767,8 +768,9 @@ class BuddyApp:
 
     def _send_screen(self) -> None:
         try:
-            from snip import grab_screen_b64
-            b64 = grab_screen_b64()
+            from snip import grab_game_screen_b64, grab_screen_b64
+            b64 = (grab_game_screen_b64() if self._game_online()
+                   else grab_screen_b64())
             self._snip_pending = b64
             self._show_input(snip_mode=True)
         except Exception as e:
@@ -921,9 +923,9 @@ class BuddyApp:
         self._observe_presence(spoke, "游戏里用户说过话" if spoke else "游戏里一轮没说话")
         img = ""
         try:
-            from snip import grab_screen_b64
+            from snip import grab_game_screen_b64
 
-            img = grab_screen_b64()
+            img = grab_game_screen_b64()
         except Exception as e:  # noqa: BLE001
             log(f"自动巡视截图失败: {e}")
         prompt = self._auto_game_prompt()

@@ -144,9 +144,9 @@ def extract_wait(reply: str) -> tuple[str, int]:
 
 
 def capture_game_screen() -> str:
-    from snip import grab_screen_b64
+    from snip import grab_game_screen_b64
 
-    return grab_screen_b64()
+    return grab_game_screen_b64()
 
 
 def _record_story_text(text: str) -> None:
