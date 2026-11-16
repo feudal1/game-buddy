@@ -318,6 +318,68 @@ def main() -> None:
         assert "游戏:GTA5剧情" in sysmsg and "ZENTORNO" in sysmsg, sysmsg
         gw.stop()
 
+        # 3.11b) RE4 数据源：假状态文件 → 事件出台词 + 摘要 + aiclient 路由
+        from re4_reader import Re4Watcher, re4_state_summary
+
+        re4_path = Path(td) / "re4_game_buddy_state.json"
+        r_online, r_batches = [], []
+
+        def write_re4_state(events: list[dict]) -> None:
+            data = {
+                "v": 1, "game": "re4", "ts": int(time.time()), "uptime": 600,
+                "player": {"name": "里昂", "kind": 200000, "hp": 640.0, "max": 1200.0, "dead": False},
+                "partner": {"name": "艾什莉", "hp": 500.0, "max": 600.0},
+                "money": 53200,
+                "weapon": {"name": "SG-09 R", "ammo": 9, "cap": 12},
+                "scene": "st40_100",
+                "enemies": [{"name": "Ch4faz0", "kind": 400001, "hp": 8000.0, "max": 20000.0, "boss": True}],
+                "enemies_alive": 5,
+                "kills": 12,
+                "events": events,
+                "seq": events[-1]["s"] if events else 0,
+            }
+            re4_path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+        rw = Re4Watcher(
+            str(re4_path),
+            on_events=lambda ph, st: r_batches.append(ph),
+            on_online=lambda: r_online.append(1),
+            on_offline=lambda: None,
+            poll_sec=0.2,
+        )
+        rw.start()
+
+        # 首连：吃历史
+        write_re4_state([{"s": 1, "t": 1, "e": "boss_engage", "a": "Ch4faz0"}])
+        deadline = time.time() + 3
+        while not r_online and time.time() < deadline:
+            time.sleep(0.05)
+        assert r_online, "RE4 上线信号没来"
+        assert not r_batches, "RE4 首连不应触发历史事件"
+
+        # 新事件：强敌倒下
+        write_re4_state([
+            {"s": 1, "t": 1, "e": "boss_engage", "a": "Ch4faz0"},
+            {"s": 2, "t": 2, "e": "boss_down", "a": "Ch4faz0"},
+        ])
+        deadline = time.time() + 3
+        while not r_batches and time.time() < deadline:
+            time.sleep(0.05)
+        assert r_batches, "RE4 新事件没触发"
+        assert "Ch4faz0被击杀了" in r_batches[0], r_batches
+        assert "强敌出现" not in r_batches[0], "旧事件不应重复出现"
+
+        rs = re4_state_summary(rw.state)
+        assert "游戏:生化危机4重制版" in rs and "里昂" in rs, rs
+        assert "53%" in rs and "SG-09 R" in rs and "强敌:Ch4faz0(40%)" in rs, rs
+        assert "53200ptas" in rs and "本节已杀:12" in rs, rs
+
+        brain_re4 = BuddyBrain(url, "测试人设", reset_minutes=60)
+        brain_re4.chat("现在啥情况", rw.state)
+        sysmsg = MockProxy.last_body["messages"][0]["content"]
+        assert "游戏:生化危机4重制版" in sysmsg and "里昂" in sysmsg, sysmsg
+        rw.stop()
+
         # 3.12) 自动巡视：全屏抓图 + 配置项 + GLM 直连错误路径
         import base64 as _b64mod
 

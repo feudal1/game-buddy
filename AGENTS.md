@@ -21,13 +21,20 @@
 - 双游戏：L4D2（SourceMod→JSON 文件）+ 怪猎世界（app/mhw_reader.py，ctypes 只读内存，
   特征码来自 HunterPie/longinus 的 monster-hunter-world.yaml，大版本更新后失配要同步该文件）。
   队友伤害等需要远程调游戏函数的项不做。
+- RE4重制版（2026-11-16，`plugin/re4_game_state.lua` → `install_re4.py` 装进
+  `reframework/autorun/game_buddy_state.lua`）：REFramework Lua 探针每秒采样
+  chainsaw.CharacterManager/InventoryManager/EquipmentManager 写 `%TEMP%\re4_game_buddy_state.json`，
+  `app/re4_reader.py` 按 watcher.Watcher 复用（事件：阵亡/大掉血/低血/回血/强敌出现与击杀/
+  杀怪里程碑/换武器/弹药见底/大群涌出；强敌=max_hp≥1万）。敌人名只能拿到类型短名（如 Ch4faz0），
+  中文映射要补的话改 re4_reader.py 或 lua 里的 KIND_CN；武器弹药字段名是 pcall 候选式，
+  显示「?」时用 REFramework Object Explorer 看 chainsaw.WeaponItem 真方法名补进 call_any。
 - AI 输出固定两行（中文字幕 + 「日：」日语朗读），split_reply 拆分；字幕等语音读完才关。
 - 角色卡（2026-11-15，`app/characters.py` + config `character` 键，默认 `mari` 伊落玛丽，可切 `kokkoro`）：卡片给 `voice_style`（「日：」口风提示，BuddyBrain system + 各 autochat prompt 共用）和 `tts` 配方（`gsv_preset` 8791 音色 / `gsv_infer` 子进程模型），垫底合并、config.json 显式键照压。换卡还要同步 `python-tools/game_buddy/config.yaml` 的 `gsv_character/gsv_gpt_model/gsv_sovits_model`（8791 常驻服务只认那份配置）并重启 8791。玛丽模型是社区 v2 现成包（`ptools/tts/mari_ckpt/`，非商用不入库），参照音 SchaleDB 官方语音 `mari_wav/27_UILobbyEnter1.wav`。
 - 退出游戏不提示（on_offline 传 None），进游戏的开播提示保留。
 - TTS：`gsv-tts-lite` 8791 `/infer`（本进程播放 WAV）→ GPT-SoVITS api_role 9880 `/ttsrole` → Windows SAPI 兜底。显式 provider（如 `gsv`）失败后也会落到 SAPI——机器人声也比整局哑掉强；服务端 500 的真实错误会读响应体写进 game_buddy.log。game-buddy 独立启动脚本负责 8791；工作助手不再代启动。8791 服务端 traceback 看 `python-tools/gsv_lite.err.log`（gsv_lite.bat 已重定向 stderr；隐藏窗口启动时只能靠它）。
 - 改完必须：`cd app && python selftest.py` 全绿再算完。
 - SourceMod 插件改动用 `install_l4d2.py` 重编译安装（游戏在 G 盘 SteamLibrary，路径写死在 config.json，别提交）。
-- **生命周期（2026-11-12 起 = 游戏进程驱动）**：chat-proxy `server/gameBuddy.mjs` 内置看守（`startGameBuddyWatcher`，8 秒轮询 tasklist）——检测到受支持的游戏进程（Sifu/GTA5传承版/FiveM/L4D2/MHW，名单在 `GAME_PROCESS_PATTERNS`）在跑就自动拉起 game-buddy+gsv-lite，游戏全部退出且这次是它拉起的就发 8796 quit。任务栏「陪玩程序」键只管闲时：游戏里按 stop 立即退出并抑制看守到本局结束；手动启动的实例游戏退出后不被收走。**「游戏陪玩-开机启动」登录任务已随此改动撤销**（游戏没开就不常驻）；本机要恢复常驻可用 `register-boot-task.ps1` 重新注册，但和看守语义冲突不建议。`start_game_buddy.bat` 仍是手动入口。
+- **生命周期（2026-11-12 起 = 游戏进程驱动）**：chat-proxy `server/gameBuddy.mjs` 内置看守（`startGameBuddyWatcher`，8 秒轮询 tasklist）——检测到受支持的游戏进程（Sifu/GTA5传承版/FiveM/L4D2/MHW/RE4，名单在 `GAME_PROCESS_PATTERNS`）在跑就自动拉起 game-buddy+gsv-lite，游戏全部退出且这次是它拉起的就发 8796 quit。任务栏「陪玩程序」键只管闲时：游戏里按 stop 立即退出并抑制看守到本局结束；手动启动的实例游戏退出后不被收走。**「游戏陪玩-开机启动」登录任务已随此改动撤销**（游戏没开就不常驻）；本机要恢复常驻可用 `register-boot-task.ps1` 重新注册，但和看守语义冲突不建议。`start_game_buddy.bat` 仍是手动入口。
 - **离线热键桩（2026-11-13，`app/hotkey_stub.py`）**：chat-proxy 启动时拉起（`startGameBuddyHotkeyStub`，60s 巡检自愈；命名互斥单实例，互斥冲突退 0 不重拉）。陪玩不在线时桩接管 Ctrl+Alt+G——按下拉起 `app/history_viewer.py` **只读历史窗（不启动陪玩服务）**，窗内即完整 `chat_history.jsonl`（含 B站消息 AI 提醒行；viewer 用 8802 单实例，已开着再按回前台，陪玩若在查看期间启动新行自动跟上）。陪玩在线桩不抢键：2s 轮询发现上线就让位，本体 `hotkey_loop` 每 5 秒重试抢回配置键（2026-11-13 起退到候选键后会一直重试）；过渡期桩还占着键时按下转发 8796 `{"cmd":"chat_input"}` 弹真对话窗。桩日志 `app/hotkey_stub.log`，查看器日志 `app/history_viewer.log`。
 - 每小时上下文重置在 `aiclient.py`；连麦循环（读完→读战况→继续说）在 `main.py` 的 voice_done 链，别把它改成定时轮询。
 - 闲时看一眼（`idle_cam`，2026-11-11 改版**不用摄像头**）：游戏离线时到点走 `_idle_screen_look`——`GetLastInputInfo` 键鼠空闲 >5 分钟（`IDLE_PRESENT_SEC`）= 人不在 → 喂节奏「没看到」跳过；在动 → `grab_screen_b64` 全屏截图给 GLM 看屏幕说两句（同 `("autochat", ...)` 任务 → `_autochat_call` → 字幕+朗读+8797 记录）。上一轮判没人之后键鼠又动了 → 提前 30s 先看一眼（`_idle_return_pending`），不等满长间隔。手动触发入口 8796 `{"cmd":"idle_look"}` → `_idle_cam_look("manual")` 仍用转头摄像头（`app/camera.py`，板端 `http://192.168.1.50:8080`，/snap /move /status），不看游戏在线状态，拍完同样重计时；也是 ZCode skill **`look-camera`**（「看摄像头/看看我在干嘛」触发）：正本 `skill/look-camera/SKILL.md`，装在 `~/.agents/skills/look-camera/`（改正本后要拷），走 chat-proxy `POST /api/game-buddy/idle-look`、8787 没跑时直连 8796 兜底。

@@ -40,12 +40,15 @@ def _read_json(path: Path) -> dict | None:
 
 def _state_files() -> list[tuple[str, Path | None]]:
     cfg = _cfg()
-    out: list[tuple[str, Path | None]] = [("l4d2", None), ("gta5", None)]
+    out: list[tuple[str, Path | None]] = [("l4d2", None), ("gta5", None), ("re4", None)]
     if cfg.get("state_file"):
         out[0] = ("l4d2", Path(cfg["state_file"]))
     gta5 = cfg.get("gta5") or {}
     if gta5.get("state_file"):
         out[1] = ("gta5", Path(gta5["state_file"]))
+    re4 = cfg.get("re4") or {}
+    if re4.get("state_file"):
+        out[2] = ("re4", Path(re4["state_file"]))
     return out
 
 
@@ -68,7 +71,7 @@ def tool_game_state(_: dict) -> list[dict]:
         else:
             lines.append(f"[{game}] 离线（状态文件 {int(time.time() - path.stat().st_mtime)}s 未更新）")
     if not lines:
-        text = "当前没有检测到任何在线游戏（GTA5/L4D2 状态文件都不存在）。"
+        text = "当前没有检测到任何在线游戏（GTA5/L4D2/RE4 状态文件都不存在）。"
     else:
         text = "\n".join(lines)
         mhw = "MHW 是内存直读、无状态文件，本工具看不到；MHW 在玩时以用户描述为准。"

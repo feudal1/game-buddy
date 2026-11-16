@@ -299,6 +299,7 @@ class BuddyApp:
         self.watcher: Watcher | None = None
         self.mhw = None
         self.gta5 = None
+        self.re4 = None
         loop_mode = (self.cfg.get("speak_loop") or {}).get("mode", "always")
         self._loop_mode = loop_mode
         if self.cfg.get("state_file"):
@@ -336,6 +337,21 @@ class BuddyApp:
                 self.gta5.start()
             except Exception as e:  # noqa: BLE001
                 log(f"GTA5 监控不可用: {e}")
+        re4_cfg = self.cfg.get("re4", {})
+        if re4_cfg.get("enabled") and re4_cfg.get("state_file"):
+            try:
+                from re4_reader import Re4Watcher
+
+                self.re4 = Re4Watcher(
+                    re4_cfg["state_file"],
+                    on_events=lambda phrases, st: self.jobs.put(("auto", phrases)),
+                    on_online=self._on_re4_online,
+                    on_offline=lambda: None,  # 退出游戏不提示
+                    poll_sec=float(re4_cfg.get("poll_sec", 1.0)),
+                )
+                self.re4.start()
+            except Exception as e:  # noqa: BLE001
+                log(f"RE4 监控不可用: {e}")
 
         hotkeys: dict[int, tuple[int, list[int]]] = {}
         fallback_letters = "XSBVCDFGHJKLNMPQRTUWYZ"
@@ -538,6 +554,11 @@ class BuddyApp:
 
     def _on_gta5_online(self) -> None:
         self.ui.put(("notice", "🎮 GTA5 剧情模式 · 数据已连接"))
+        if getattr(self, "_loop_mode", "always") == "always":
+            self.jobs.put(("voice_done", None))
+
+    def _on_re4_online(self) -> None:
+        self.ui.put(("notice", "🎮 生化危机4：重制版 · 数据已连接"))
         if getattr(self, "_loop_mode", "always") == "always":
             self.jobs.put(("voice_done", None))
 
@@ -1470,11 +1491,13 @@ class BuddyApp:
             return True
         if self.gta5 is not None and self.gta5.is_online():
             return True
+        if self.re4 is not None and self.re4.is_online():
+            return True
         return self.watcher is not None and self.watcher.is_online()
 
     def _snapshot(self) -> dict | None:
-        # 三个数据源同时在跑时优先有状态的那个（一般只会开一个游戏）
-        for w in (self.mhw, self.gta5, self.watcher):
+        # 多个数据源同时在跑时优先有状态的那个（一般只会开一个游戏）
+        for w in (self.mhw, self.gta5, self.re4, self.watcher):
             if w is not None and w.is_online() and getattr(w, "state", None):
                 return dict(w.state)
         return None

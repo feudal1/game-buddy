@@ -87,6 +87,9 @@ def state_summary_for(state: dict | None) -> str:
     if state.get("game") == "gta5":
         from gta5_reader import gta5_state_summary
         return gta5_state_summary(state)
+    if state.get("game") == "re4":
+        from re4_reader import re4_state_summary
+        return re4_state_summary(state)
     from watcher import state_summary
     return state_summary(state)
 
