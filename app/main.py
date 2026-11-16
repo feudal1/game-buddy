@@ -1728,10 +1728,6 @@ class BuddyApp:
                 for zh, ja in segments if str(zh or ja or "").strip()]
         if not segs:
             return 0
-        if self._seg_pending:
-            # 新一轮回复顶掉上一轮没念完的段（定频 3 分钟看一次，
-            # 旧段不排队等位——最新的才是当下该说的）
-            self._seg_pending.clear()
         for zh, ja in segs[1:]:
             self._seg_pending.append(
                 {"zh": zh, "ja": ja, "model": model_label, "source": source})
