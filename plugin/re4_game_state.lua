@@ -27,11 +27,16 @@ local function try(fn, ...)
     return nil
 end
 
--- 按候选方法名挨个试，第一个不报错且非 nil 的返回值生效
-local function call_any(obj, names, ...)
+-- 按候选方法名挨个试，第一个不报错且非 nil 的返回值生效（arg 可省）
+local function call_any(obj, names, arg)
     if obj == nil then return nil end
     for _, n in ipairs(names) do
-        local r = try(function() return obj:call(n, ...) end)
+        local r
+        if arg ~= nil then
+            r = try(function() return obj:call(n, arg) end)
+        else
+            r = try(function() return obj:call(n) end)
+        end
         if r ~= nil then return r end
     end
     return nil
