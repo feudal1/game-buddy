@@ -524,10 +524,10 @@ class BuddyApp:
         if self._hide_job:
             self.root.after_cancel(self._hide_job)
             self._hide_job = None
-        # 等语音读完后由 sub_hide 关闭；其余按 show_seconds 定时收起
-        if not wait_voice:
-            show_sec = seconds if seconds is not None else sub.get("show_seconds", 30)
-            self._hide_job = self.root.after(int(show_sec * 1000), self.hide_subtitle)
+        # 一句话显示超 show_seconds(30s) 直接消失——等语音的段也一样硬上限；
+        # 提前读完仍由 sub_hide 关（+5s 停留），定时器只是兜底
+        show_sec = seconds if seconds is not None else sub.get("show_seconds", 30)
+        self._hide_job = self.root.after(int(show_sec * 1000), self.hide_subtitle)
 
     def _hide_subtitle_if(self, sub_id: int | None) -> None:
         """只关当前显示的就是这条的字幕（语音读完回调用）。"""
@@ -545,8 +545,11 @@ class BuddyApp:
         self._hide_job = self.root.after(int(show_sec * 1000), self.hide_subtitle)
 
     def hide_subtitle(self) -> None:
+        if self._hide_job:
+            # 取消还挂着的兜底计时器：字幕已收，旧回调别再误关后来的字幕
+            self.root.after_cancel(self._hide_job)
+            self._hide_job = None
         self.root.withdraw()
-        self._hide_job = None
         self._speech_active = False
         self._speech_model = None
         self._speech_sub = None
