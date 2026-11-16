@@ -332,7 +332,7 @@ class BuddyApp:
                 self.cfg["state_file"],
                 on_events=lambda phrases, st: self.jobs.put(("auto", phrases)),
                 on_online=self._on_game_online,
-                on_offline=lambda: None,  # 退出游戏不提示，安静下线
+                on_offline=self._queue_clear_history,  # 退出不提示，但清对话历史
             )
             self.watcher.start()
         if self.cfg.get("mhw", {}).get("enabled", True):
@@ -342,7 +342,7 @@ class BuddyApp:
                 self.mhw = MhwWatcher(
                     on_events=lambda phrases, st: self.jobs.put(("auto", phrases)),
                     on_online=self._on_mhw_online,
-                    on_offline=lambda: None,  # 退出游戏不提示
+                    on_offline=self._queue_clear_history,  # 退出不提示，但清对话历史
                 )
                 self.mhw.start()
             except Exception as e:  # noqa: BLE001
@@ -356,7 +356,7 @@ class BuddyApp:
                     gta5_cfg["state_file"],
                     on_events=lambda phrases, st: self.jobs.put(("auto", phrases)),
                     on_online=self._on_gta5_online,
-                    on_offline=lambda: None,  # 退出游戏不提示
+                    on_offline=self._queue_clear_history,  # 退出不提示，但清对话历史
                     poll_sec=float(gta5_cfg.get("poll_sec", 1.0)),
                 )
                 self.gta5.start()
@@ -371,7 +371,7 @@ class BuddyApp:
                     re4_cfg["state_file"],
                     on_events=lambda phrases, st: self.jobs.put(("auto", phrases)),
                     on_online=self._on_re4_online,
-                    on_offline=lambda: None,  # 退出游戏不提示
+                    on_offline=self._queue_clear_history,  # 退出不提示，但清对话历史
                     poll_sec=float(re4_cfg.get("poll_sec", 1.0)),
                 )
                 self.re4.start()
@@ -595,6 +595,7 @@ class BuddyApp:
         }))
 
     def _on_game_online(self) -> None:
+        self._queue_clear_history()
         self.ui.put(("notice", "🎮 求生之路2 · 数据已连接"))
         if getattr(self, "_loop_mode", "always") == "always":
             self.jobs.put(("voice_done", None))  # 连麦模式开场
@@ -602,6 +603,7 @@ class BuddyApp:
             self._queue_opening("求生之路2")
 
     def _on_mhw_online(self) -> None:
+        self._queue_clear_history()
         self.ui.put(("notice", "🎮 怪物猎人：世界 · 数据已连接"))
         if getattr(self, "_loop_mode", "always") == "always":
             self.jobs.put(("voice_done", None))  # 连麦模式开场
@@ -609,6 +611,7 @@ class BuddyApp:
             self._queue_opening("怪物猎人：世界")
 
     def _on_gta5_online(self) -> None:
+        self._queue_clear_history()
         self.ui.put(("notice", "🎮 GTA5 剧情模式 · 数据已连接"))
         if getattr(self, "_loop_mode", "always") == "always":
             self.jobs.put(("voice_done", None))
@@ -616,6 +619,7 @@ class BuddyApp:
             self._queue_opening("GTA5 剧情模式")
 
     def _on_re4_online(self) -> None:
+        self._queue_clear_history()
         self.ui.put(("notice", "🎮 生化危机4：重制版 · 数据已连接"))
         if getattr(self, "_loop_mode", "always") == "always":
             self.jobs.put(("voice_done", None))
@@ -806,6 +810,10 @@ class BuddyApp:
                     stream.write(json.dumps(item, ensure_ascii=False) + "\n")
             except OSError as exc:
                 log(f"对话历史保存失败: {exc}")
+
+    def _queue_clear_history(self) -> None:
+        """进/退游戏清对话历史（watcher 线程调，经 ui 队列在主线程执行）。"""
+        self.ui.put(("clear_history", None))
 
     def _hide_input(self) -> None:
         self._snip_pending = None
@@ -1916,6 +1924,16 @@ class BuddyApp:
                         pass
                 elif kind == "chat_note":
                     self._append_chat_history("🎵", str(payload))
+                elif kind == "clear_history":
+                    # 进/退游戏：对话窗 + jsonl + LLM 上下文一起清（新一局新开始）
+                    self.chat_history.config(state="normal")
+                    self.chat_history.delete("1.0", "end")
+                    self.chat_history.config(state="disabled")
+                    try:
+                        self._chat_history_path.write_text("", encoding="utf-8")
+                    except OSError as exc:
+                        log(f"对话历史清空失败: {exc}")
+                    self.brain.history.clear()
                 elif kind == "sub_hide":
                     self._hide_subtitle_if(payload)
                 elif kind == "sub_timer":
