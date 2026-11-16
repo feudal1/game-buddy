@@ -507,7 +507,9 @@ class BuddyApp:
             x, y = int(sub["x"]), int(sub["y"])
         else:
             x = (self.root.winfo_screenwidth() - w) // 2
-            y = self.root.winfo_screenheight() - h - 90
+            # 闲时抬高点：不玩游戏时大多在看视频，底部贴边会压视频字幕
+            margin = 90 if self._game_online() else 280
+            y = self.root.winfo_screenheight() - h - margin
         self.root.geometry(f"{w}x{h}+{x}+{y}")
         self.root.attributes("-topmost", True)
         self.root.deiconify()
