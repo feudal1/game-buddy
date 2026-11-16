@@ -50,6 +50,7 @@ MOD_ALT, MOD_CONTROL, MOD_SHIFT = 0x1, 0x2, 0x4
 WM_HOTKEY = 0x0312
 HK_INPUT, HK_SNIP = 1, 2
 IDLE_MIN_GAP_SEC = 180.0  # 闲时（没玩游戏）最快每 3 分钟看一眼；游戏里不设此下限
+SUB_LINGER_MS = 5000      # 语音读完后字幕多停 5 秒再收（别跟语音同步消失）
 IDLE_PRESENT_SEC = 300.0  # 闲时判人在：距上次键鼠输入 < 5 分钟算「在用电脑」
 
 
@@ -1944,7 +1945,9 @@ class BuddyApp:
                         log(f"对话历史清空失败: {exc}")
                     self.brain.history.clear()
                 elif kind == "sub_hide":
-                    self._hide_subtitle_if(payload)
+                    # 读完让字幕多停一会再收；期间新字幕顶上就把这条 hide 跳过
+                    self.root.after(SUB_LINGER_MS,
+                                    lambda sid=payload: self._hide_subtitle_if(sid))
                 elif kind == "sub_timer":
                     self._arm_subtitle_timer_if(payload)
                 elif kind == "hotkey_map":
