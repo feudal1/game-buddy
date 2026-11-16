@@ -52,14 +52,25 @@ class Speaker:
         self._working: str | None = None  # 本会话已验证可用的 provider
         self._gsv_lock = threading.Lock()
         self._gsv: dict = {}  # {proc, events}
+        self._start_cb = None  # speak(on_start=...)：开始播放前一瞬回调一次（上字幕用）
 
     # ------------------------------------------------------------------
 
-    def speak(self, text: str) -> bool:
-        """阻塞直到播完。返回是否成功发声。"""
+    def _fire_start(self) -> None:
+        cb, self._start_cb = self._start_cb, None
+        if cb:
+            try:
+                cb()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def speak(self, text: str, on_start=None) -> bool:
+        """阻塞直到播完。返回是否成功发声。
+        on_start：开始播放前一瞬回调（合成/请求期间不点），全 provider 只点一次。"""
         text = (text or "").strip()
         if not text:
             return False
+        self._start_cb = on_start
         provider = self.cfg.get("provider", "auto")
         if provider == "off":
             return False
@@ -187,6 +198,9 @@ class Speaker:
                 ev = st["events"].get(timeout=max(1.0, deadline - time.time()))
             except queue.Empty:
                 break
+            if ev.get("event") == "playing":
+                self._fire_start()
+                continue
             if ev.get("event") == "done":
                 return
             if ev.get("event") == "err":
@@ -220,6 +234,7 @@ class Speaker:
             raise RuntimeError(f"gsv /infer 失败: {str(obj)[:150]}")
         import winsound
 
+        self._fire_start()  # WAV 到手、即将播放
         winsound.PlaySound(wav, winsound.SND_MEMORY)  # 同步：播完才返回
 
     # GPT-SoVITS api_role：POST /ttsrole 拿 wav，本进程同步播放
@@ -249,6 +264,7 @@ class Speaker:
             wav = base64.b64decode(audio)
         import winsound
 
+        self._fire_start()  # WAV 到手、即将播放
         winsound.PlaySound(wav, winsound.SND_MEMORY)  # 同步：播完才返回
 
     # Windows SAPI（PowerShell，零依赖，读中文/英文系统音色）
@@ -267,6 +283,7 @@ class Speaker:
                 "$t = Get-Content -LiteralPath $args[0] -Raw -Encoding UTF8;"
                 "$s.Speak($t.Trim())"
             )
+            self._fire_start()  # SAPI 进程起来即开口（启动 ~0.3s，接近同步）
             subprocess.run(
                 ["powershell", "-NoProfile", "-Command", ps, tmp],
                 check=True, timeout=120,

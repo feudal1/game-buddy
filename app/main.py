@@ -1761,14 +1761,23 @@ class BuddyApp:
             else:  # 兼容旧 (sub_id, ja) 元组
                 sub_id, text = item
                 zh, model, source, seconds = "", "", None, None
-            # 字幕随这段朗读开始才上屏：提前上屏会让字幕比语音早出现一大截
-            self.ui.put(("text", {"text": zh, "sub_id": sub_id,
-                                  "wait_voice": bool(text), "model": model,
-                                  "source": source, "seconds": seconds}))
+            # 字幕和「开始播放」同一瞬上屏（on_start 由 provider 在真正出声前点）；
+            # 合成期间屏幕空着，不再出现字幕比语音早几秒的情况
+            shown = threading.Event()
+
+            def _show(sid=sub_id, z=zh, t=text, m=model, src=source, sec=seconds):
+                shown.set()
+                self.ui.put(("text", {"text": z, "sub_id": sid,
+                                      "wait_voice": bool(t), "model": m,
+                                      "source": src, "seconds": sec}))
+
             # 息屏/锁屏中不念（screen_pause）：正在念的念完，排队的跳过；
             # sub_timer + voice_done 照发，字幕照常定时收起、连麦节拍不断
             spoken = bool(text) and self._screen_awake \
-                and self.speaker.speak(text)
+                and self.speaker.speak(text, on_start=_show)
+            if not shown.is_set():
+                # 全 provider 失败/没语音行/息屏跳过：字幕模式照样上屏（sub_timer 收）
+                _show()
             if not spoken and text and not self.tts_fail_shown:
                 self.tts_fail_shown = True
                 self.ui.put(("notice", "（语音不可用，仅字幕模式）"))

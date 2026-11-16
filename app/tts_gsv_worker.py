@@ -70,6 +70,7 @@ def main() -> None:
             sr = int(audio.samplerate)
             buf = io.BytesIO()
             sf.write(buf, data.copy(), sr, format="WAV")
+            _emit({"event": "playing"})  # 开始播放：主进程此时才上字幕
             winsound.PlaySound(buf.getvalue(), winsound.SND_MEMORY)  # 同步：播完才返回
             _emit({
                 "event": "done",
