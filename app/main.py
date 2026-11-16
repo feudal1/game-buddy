@@ -1006,12 +1006,6 @@ class BuddyApp:
                 self._reschedule(retry_in=30)
             if now < self._next_look_at:
                 continue
-            if self._seg_pending:
-                # 上次回复的多段还没念完（一段 seg_gap，十几段能铺半小时）：
-                # 等念完再约下一轮，别对着还没消化的回复堆 LLM 调用
-                self._reschedule(retry_in=len(self._seg_pending)
-                                 * float(self.cfg.get("seg_gap_sec", 10) or 0))
-                continue
             if self._game_online():
                 if not self._auto_chat_on:
                     continue
@@ -1550,7 +1544,6 @@ class BuddyApp:
 
             now = time.time()
             if self.pending_events and self._screen_awake \
-                    and not self._seg_pending \
                     and now - self.last_auto >= auto_gap:
                 events, self.pending_events = self.pending_events, []
                 self.last_auto = now
@@ -1735,6 +1728,10 @@ class BuddyApp:
                 for zh, ja in segments if str(zh or ja or "").strip()]
         if not segs:
             return 0
+        if self._seg_pending:
+            # 新一轮回复顶掉上一轮没念完的段（定频 3 分钟看一次，
+            # 旧段不排队等位——最新的才是当下该说的）
+            self._seg_pending.clear()
         for zh, ja in segs[1:]:
             self._seg_pending.append(
                 {"zh": zh, "ja": ja, "model": model_label, "source": source})
