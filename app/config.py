@@ -126,7 +126,7 @@ DEFAULTS: dict[str, Any] = {
     # mode: always = 一直接着说；off = 不主动说话（默认，只回应热键唤起）
     "speak_loop": {"mode": "off", "min_gap_sec": 60},
     # 多段回复段间停顿（秒）：每念完一小句停一会再念下一句（2026-11-16）
-    "seg_gap_sec": 1.5,
+    "seg_gap_sec": 10,
     # 角色卡（app/characters.py）：voice_style 口风提示 + tts 配方（gsv_preset/gsv_infer）。
     # 换卡时 python-tools/game_buddy/config.yaml 的 gsv_* 也要同步（8791 常驻服务的模型）
     "character": DEFAULT_CHARACTER,
