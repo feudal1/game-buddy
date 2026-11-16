@@ -1,1 +1,0 @@
-feat: 字幕跟开始播放同帧上屏——Speaker.speak 加 on_start 回调（gsv/gsvrole WAV 到手、sapi 起进程、gsvinfer 子进程新增 playing 事件，全链只点一次），tts_worker 上字幕挂 on_start，合成等待期屏幕不再提前显字；失败/无语音仍兜底上屏
