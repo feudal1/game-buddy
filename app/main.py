@@ -25,11 +25,13 @@ import subprocess
 import sys
 import threading
 import time
+from collections import deque
 from pathlib import Path
 
 import config as cfgmod
 from aiclient import (AIOnlineError, BuddyBrain, DirectGLM, JA_VOICE_STYLE,
-                      split_reply, split_seen_marker, state_summary_for)
+                      split_reply, split_reply_segments, split_seen_marker,
+                      state_summary_for)
 from cadence import ACTIVITY_BANDS, AdaptiveCadence
 from musicctl import extract_music_cmd, run_music_action
 from tts import Speaker
@@ -174,6 +176,7 @@ class BuddyApp:
         self.ui: "queue.Queue[tuple]" = queue.Queue()    # text/notice/hotkey → GUI
         self.jobs: "queue.Queue[tuple]" = queue.Queue()  # manual/snip/auto/voice_done → AI 线程
         self.speak_q: "queue.Queue[str]" = queue.Queue()  # AI 回复 → TTS 线程
+        self._seg_pending: deque = deque()  # 多段回复的后续段（_tts_worker 读完一段排下一段）
         self.pending_events: list[str] = []
         self.last_auto = 0.0
         self.last_loop = 0.0
@@ -236,6 +239,7 @@ class BuddyApp:
         self._hide_job = None
         self._drag_xy = None
         self._sub_seq = 0
+        self._sub_seq_lock = threading.Lock()  # _sub_seq 多线程自增（AI/TTS/aiped 线程）
         self._cur_sub_id: int | None = None
         # 「正在说话」跟踪：AI 字幕显示期间 _speech_active=True，模型名随字幕走；
         # _last_model 记最近一次回复的模型（思考期/字幕间隙兜底展示）
@@ -579,8 +583,8 @@ class BuddyApp:
             f"你是用户的游戏陪玩搭档，用户刚进《{game_cn}》，你刚连上实时战况。"
             "先开口打个招呼：结合画面和战况自然说一两句口语；"
             "别复述数字、别列清单、别用书面语和 markdown。"
-            "输出固定两行：第一行以「日：」开头写日语台词短句；"
-            "第二行以「中：」开头写它的中文字幕翻译。"
+            "输出双语行对：每段一组——「日：」开头写日语台词短句（供语音朗读），"
+            "下一行「中：」开头写它的中文字幕翻译；想说几段就连写几组。"
         ) + self.voice_style
         summary = state_summary_for(self._snapshot())
         if summary:
@@ -1044,8 +1048,8 @@ class BuddyApp:
             "你是用户的游戏陪玩搭档，正看到用户的游戏画面。"
             "结合截图和实时战况，自然地说一两句口语：吐槽画面里正在发生的事、"
             "提醒危险或给一句建议；别复述数字、别列清单、别用书面语和 markdown。"
-            "输出固定两行：第一行以「日：」开头写日语台词短句；"
-            "第二行以「中：」开头写它的中文字幕翻译。"
+            "输出双语行对：每段一组——「日：」开头写日语台词短句（供语音朗读），"
+            "下一行「中：」开头写它的中文字幕翻译；想说几段就连写几组。"
         ) + self.voice_style
 
     # ---------------- 简易机器人休眠联动 ----------------
@@ -1250,8 +1254,8 @@ class BuddyApp:
             "你是用户的陪玩搭档。" + seen +
             "像熟人一样自然地说一两句口语：搭话或吐槽他正在干的事；"
             "别复述数字、别列清单、别用书面语和 markdown。"
-            "输出固定两行：第一行以「日：」开头写日语台词短句；"
-            "第二行以「中：」开头写它的中文字幕翻译。"
+            "输出双语行对：每段一组——「日：」开头写日语台词短句（供语音朗读），"
+            "下一行「中：」开头写它的中文字幕翻译；想说几段就连写几组。"
         ) + self.voice_style
         self.jobs.put(("autochat", {
             "text": prompt, "img": img, "label": IDLE_LOOK_LABEL,
@@ -1289,8 +1293,8 @@ class BuddyApp:
         prompt = (
             "你是用户的陪玩搭档，用户现在没在打游戏。这张照片是桌边摄像头拍到的现场。"
             "请像熟人一样自然地说一两句口语。"
-            "输出固定两行：第一行以「日：」开头写日语台词短句；"
-            "第二行以「中：」开头写它的中文字幕翻译。"
+            "输出双语行对：每段一组——「日：」开头写日语台词短句（供语音朗读），"
+            "下一行「中：」开头写它的中文字幕翻译；想说几段就连写几组。"
         ) + self.voice_style
         self.jobs.put(("autochat", {
             "text": prompt, "img": img, "label": IDLE_LOOK_LABEL,
@@ -1366,8 +1370,8 @@ class BuddyApp:
             prompt += "看看画面里正在发生什么，主动说一两句。"
         prompt += (
             "结合截图和实时战况，口语回答/吐槽；别复述数字、别用书面语和 markdown。"
-            "输出固定两行：第一行以「日：」开头写日语台词短句（供语音朗读）；"
-            "第二行以「中：」开头写它的中文字幕翻译。"
+            "输出双语行对：每段一组——「日：」开头写日语台词短句（供语音朗读），"
+            "下一行「中：」开头写它的中文字幕翻译；想说几段就连写几组。"
         ) + self.voice_style
         summary = state_summary_for(self._snapshot())
         if summary:
@@ -1428,13 +1432,8 @@ class BuddyApp:
         if brain_note:
             self.brain.history.append({"role": "user", "content": brain_note})
             self.brain.history.append({"role": "assistant", "content": zh})
-        self._sub_seq += 1
-        sub_id = self._sub_seq
-        if model_label:
-            self._last_model = model_label
-        self.ui.put(("text", {"text": zh, "sub_id": sub_id,
-                              "wait_voice": bool(ja), "model": model_label}))
-        self.speak_q.put((sub_id, ja))
+        self._emit_segments(split_reply_segments(reply),
+                            model_label=model_label)
         # 落盘到陪玩记录页
         try:
             from autoshots import record
@@ -1588,9 +1587,8 @@ class BuddyApp:
         log(f"ZCode 回复全文:\n{reply}")
         self._last_model = "ZCode"
         display = reply if len(reply) <= 400 else reply[:400] + " …（全文见 game_buddy.log）"
-        self._sub_seq += 1
         self.ui.put(("text", {"text": f"ZCode：{display}",
-                              "sub_id": self._sub_seq, "wait_voice": False,
+                              "sub_id": self._next_sub_id(), "wait_voice": False,
                               "model": "ZCode"}))
 
     def _swe_call(self, text: str) -> None:
@@ -1642,9 +1640,8 @@ class BuddyApp:
         log(f"SWE 回复全文:\n{reply}")
         self._last_model = "SWE"
         display = reply if len(reply) <= 400 else reply[:400] + " …（全文见 game_buddy.log）"
-        self._sub_seq += 1
         self.ui.put(("text", {"text": f"SWE：{display}",
-                              "sub_id": self._sub_seq, "wait_voice": False,
+                              "sub_id": self._next_sub_id(), "wait_voice": False,
                               "model": "SWE"}))
 
     def _loop_prompt(self) -> str:
@@ -1692,16 +1689,35 @@ class BuddyApp:
             log(f"音乐命令 {music_cmd} → {note or '失败/被拒'}")
             if note:
                 self.ui.put(("chat_note", note))
-        zh, ja = split_reply(reply)
-        self._sub_seq += 1
-        sub_id = self._sub_seq
-        model_label = self.brain.last_model_label
+        self._emit_segments(split_reply_segments(reply),
+                            model_label=self.brain.last_model_label or "")
+
+    def _next_sub_id(self) -> int:
+        with self._sub_seq_lock:
+            self._sub_seq += 1
+            return self._sub_seq
+
+    def _emit_segments(self, segments: list[tuple[str, str]], *,
+                       model_label: str = "", source: str | None = None) -> int:
+        """AI 一次多段回复：逐段上字幕+朗读。只把第一段立刻发出去，其余进
+        _seg_pending，_tts_worker 每读完一段排下一段（speak_q 串行天然保序）。
+        字幕=中文，语音=日语；字幕等语音读完才关。返回首段 sub_id。"""
+        segs = [(str(zh or "").strip(), str(ja or "").strip())
+                for zh, ja in segments if str(zh or ja or "").strip()]
+        if not segs:
+            return 0
+        for zh, ja in segs[1:]:
+            self._seg_pending.append(
+                {"zh": zh, "ja": ja, "model": model_label, "source": source})
+        zh, ja = segs[0]
+        sub_id = self._next_sub_id()
         if model_label:
             self._last_model = model_label
-        # 字幕=中文，语音=日语（天津风）；字幕等语音读完才关
         self.ui.put(("text", {"text": zh, "sub_id": sub_id,
-                              "wait_voice": bool(ja), "model": model_label}))
+                              "wait_voice": bool(ja), "model": model_label,
+                              "source": source}))
         self.speak_q.put((sub_id, ja))
+        return sub_id
 
     # ---------------- TTS 线程：读完才算完 ----------------
 
@@ -1715,6 +1731,21 @@ class BuddyApp:
             if not spoken and text and not self.tts_fail_shown:
                 self.tts_fail_shown = True
                 self.ui.put(("notice", "（语音不可用，仅字幕模式）"))
+            if self._seg_pending:
+                # 多段回复：这段读完排下一段（字幕+朗读）；整组读完才发
+                # voice_done（连麦续说按整组算一拍）。本段字幕由下段 text 顶掉。
+                if not spoken and self._screen_awake:
+                    # 字幕模式（TTS 失败/本段无日语）：留点停留时间让人读完再换下段
+                    time.sleep(2.5)
+                seg = self._seg_pending.popleft()
+                nxt_id = self._next_sub_id()
+                self.ui.put(("text", {
+                    "text": seg["zh"], "sub_id": nxt_id,
+                    "wait_voice": bool(seg["ja"]),
+                    "model": seg.get("model", ""),
+                    "source": seg.get("source")}))
+                self.speak_q.put((nxt_id, seg["ja"]))
+                continue
             if spoken:
                 # 读完了 → 关这条字幕，并通知连麦循环读取最新战况继续生成
                 self.ui.put(("sub_hide", sub_id))
@@ -1778,8 +1809,7 @@ class BuddyApp:
             if cmd == "say":
                 # 外部系统播报：{"cmd":"say","text":"中文字幕","ja":"日语朗读","seconds":N}
                 # 与 AI 回复同一路径：字幕等语音读完才收起，ja 为空则定时收起。
-                self._sub_seq += 1
-                sub_id = self._sub_seq
+                sub_id = self._next_sub_id()
                 zh = str(msg.get("text") or "")
                 ja = str(msg.get("ja") or "")
                 self.ui.put(("text", {"text": zh, "sub_id": sub_id,
@@ -1797,8 +1827,8 @@ class BuddyApp:
                         f"{bili_text}\n"
                         "像熟人一样用口语提醒用户：谁发来的、大概什么事；一两句说完别啰嗦；"
                         "别用书面语、括号注释和 markdown。"
-                        "输出固定两行：第一行以「日：」开头写日语台词短句；"
-                        "第二行以「中：」开头写它的中文字幕翻译。"
+                        "输出双语行对：每段一组——「日：」开头写日语台词短句（供语音朗读），"
+                        "下一行「中：」开头写它的中文字幕翻译；想说几段就连写几组。"
                     ) + self.voice_style
                     self.jobs.put(("autochat", {
                         "text": prompt, "img": "", "label": "B站消息",
@@ -1826,6 +1856,13 @@ class BuddyApp:
                     self._append_chat_history("AI", info.get("text", ""),
                                               source=info.get("source"))
                     sub_id = info.get("sub_id")
+                    if sub_id is not None and not info.get("text"):
+                        # 只朗读没字幕的段：撤掉上一条字幕，别让它残留到下一段
+                        if self._hide_job:
+                            self.root.after_cancel(self._hide_job)
+                            self._hide_job = None
+                        self._cur_sub_id = sub_id
+                        self.hide_subtitle()
                     self._speech_sub = sub_id
                     self._speech_active = bool(sub_id)
                     model = str(info.get("model") or "").strip()

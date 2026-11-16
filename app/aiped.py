@@ -10,7 +10,6 @@
 """
 from __future__ import annotations
 
-import itertools
 import json
 import re
 import threading
@@ -18,7 +17,7 @@ import time
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from aiclient import AIOnlineError, split_reply
+from aiclient import AIOnlineError, split_reply_segments
 from musicctl import extract_music_cmd, run_music_action
 
 AUTO_TICK_SEC = 180      # 无事件时多久自主说一句（2026-11-04 由 45s 调大：说话太频繁）
@@ -68,7 +67,7 @@ _lock = threading.Lock()
 _dialogue_lock = threading.Lock()
 _last_llm = 0.0
 _next_auto_at = 0.0
-_sub_ids = itertools.count(1_000_000)  # 与 main._sub_seq 错开，字幕 id 全局唯一
+# 字幕 id 已由 buddy._emit_segments 统一发（多段逐段读），不再用本模块独立号段
 _last_state_at = float('-inf')
 _bridge_source = "fivem"
 _bridge_source_at = 0.0  # 上次心跳的 monotonic 时刻，用于判断来源是否还新鲜
@@ -429,15 +428,12 @@ def _handle_state_locked(buddy, state: dict) -> dict:
         with _lock:
             _next_auto_at = min(_next_auto_at, _last_llm + 30)
         wait = min(wait, 30)
-    zh, ja = split_reply(reply)
+    segs = split_reply_segments(reply)
+    zh = " ".join(z for z, _ in segs if z).strip()
     if not zh:
         return {"say": "", "commands": commands}
-    sub_id = next(_sub_ids)
-    buddy.ui.put(("text", {"text": zh, "sub_id": sub_id, "wait_voice": bool(ja),
-                           "source": source,
-                           "model": getattr(buddy.brain, "last_model_label", "") or ""}))
-    if ja:
-        buddy.speak_q.put((sub_id, ja))
+    buddy._emit_segments(segs, source=source,
+                         model_label=getattr(buddy.brain, "last_model_label", "") or "")
     _log(f"aiped: {zh}  动作={commands or '无'} 下次等待={wait}s")
     return {"say": zh, "commands": commands}
 

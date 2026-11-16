@@ -21,8 +21,8 @@ HISTORY_KEEP = 12  # 重置前最多带多少条历史（user+assistant 合计�
 # 模型一旦在历史里学到无「日：」的回复就会连续掉格式（语音全哑），
 # 把要求放在用户消息最后一行利用近因效应稳住输出。
 _FORMAT_TAIL = (
-    "\n回复格式：第一行以「日：」开头写日语台词（供语音朗读）；"
-    "第二行以「中：」开头写它的中文字幕翻译，口语自然不逐字硬译。"
+    "\n回复格式：「日：」开头写日语台词（供语音朗读），下一行「中：」开头写"
+    "它的中文字幕翻译，口语自然不逐字硬译；一段一组两行，想说几段就连写几组。"
 )
 
 # 「日：」朗读行是本体（先写日语，中文行是它的翻译字幕）。
@@ -35,25 +35,54 @@ class AIOnlineError(RuntimeError):
     """chat-proxy 不在线 / 请求失败。"""
 
 
+def split_reply_segments(reply: str) -> list[tuple[str, str]]:
+    """双语回复 → [(中文字幕, 日语朗读), ...]，支持一次多段（2026-11-16）。
+
+    分段规则：每段最多一行「日：」（日语朗读锚点）。「日：」行落在还没日语的
+    当前段（中：/无标记行在前 = 先字幕后朗读的倒序对，照配）；当前段已有日语
+    再起新段。中：/无标记行优先补当前段的空字幕（日：在前 = 先朗读后字幕的
+    正序对，照配）；当前段日+中都已有时起新段（只有字幕的下一段，可能配到
+    下一个日：）。旧式单行日：+中： = 一段；完全没有「日：」= [(全文, "")]。
+    """
+    segs: list[dict] = []
+
+    def _cur() -> dict:
+        if not segs or (segs[-1]["ja"] and segs[-1]["zh"]):
+            segs.append({"zh": [], "ja": ""})
+        return segs[-1]
+
+    for raw in (reply or "").strip().splitlines():
+        s = raw.strip()
+        if not s:
+            continue
+        if s.startswith(("日：", "日:", "日 ")):
+            seg = _cur()
+            if seg["ja"]:  # 理论上 _cur 不会给有 ja 的段，兜底
+                segs.append({"zh": [], "ja": ""})
+                seg = segs[-1]
+            seg["ja"] = s[2:].strip()
+            continue
+        if s.startswith(("中：", "中:")):
+            s = s[2:].strip()
+        _cur()["zh"].append(s)
+    out = [(" ".join(seg["zh"]).strip(), seg["ja"]) for seg in segs]
+    if not out:
+        text = (reply or "").strip()
+        return [(text, "")] if text else []
+    return out
+
+
 def split_reply(reply: str) -> tuple[str, str]:
     """拆双语回复 → (中文字幕, 日语朗读)。
 
     约定格式：「日：」开头的行是日语朗读，「中：」开头的行是中文字幕；
     两行顺序不限（现约定日：在前），无标记行并入中文字幕。
-    没有日语行时返回 (全文, "")。
+    没有日语行时返回 (全文, "")。多段回复的各段字幕/朗读各自用空格合并成一条。
     """
-    lines = [ln.strip() for ln in (reply or "").strip().splitlines() if ln.strip()]
-    ja = ""
-    zh_lines = []
-    for ln in lines:
-        if ln.startswith(("日：", "日:", "日 ")) and not ja:
-            ja = ln[2:].strip()
-        else:
-            if ln.startswith(("中：", "中:")):
-                ln = ln[2:].strip()
-            zh_lines.append(ln)
-    zh = " ".join(zh_lines).strip()
-    return (zh or reply.strip(), ja)
+    segs = split_reply_segments(reply)
+    zh = " ".join(z for z, _ in segs if z).strip()
+    ja = " ".join(j for _, j in segs if j).strip()
+    return (zh or (reply or "").strip(), ja)
 
 
 def split_seen_marker(reply: str) -> tuple[str, bool | None]:
@@ -222,8 +251,8 @@ class BuddyBrain:
     def _system(self, state: dict | None) -> str:
         base = (
             f"{self.persona}\n"
-            "输出固定两行：第一行以「日：」开头写日语台词（供语音朗读，短句）；"
-            "第二行以「中：」开头写它的中文字幕翻译（一两句口语）。"
+            "输出双语行对：每段一组——「日：」开头写日语台词短句（供语音朗读），"
+            "下一行「中：」开头写它的中文字幕翻译（一两句口语）；想说几段就连写几组。"
             "日语是本体、中文只做翻译，意思严格一致。不要 markdown、不要括号注释。\n"
         ) + self.voice_style
         if state:

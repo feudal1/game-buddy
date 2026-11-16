@@ -527,6 +527,25 @@ def main() -> None:
         assert split_seen_marker("只有两行\n日：にぎょう") == ("只有两行\n日：にぎょう", None), "无标记原样返回"
         assert split_seen_marker("a\n人：看不清") == ("a", None), "不确定：抽掉标记行但频率不调"
 
+        # 3.12c-2) 多段回复（2026-11-16）：日：行起新段，中：/无标记行并入本段字幕，
+        #          一段一组逐段上字幕+朗读；旧式单行日：+中： 仍是一段
+        from aiclient import split_reply_segments
+
+        assert split_reply_segments("日：あ。\n中：第一句。\n日：い。\n中：第二句。") == \
+            [("第一句。", "あ。"), ("第二句。", "い。")], "两段日：/中：对拆两段"
+        assert split_reply_segments("日：あ。\n中：就一句。") == [("就一句。", "あ。")], \
+            "旧式单行仍一段，与 split_reply 口径一致"
+        assert split_reply_segments("前面没标记\n日：あ。\n中：字幕") == \
+            [("前面没标记", "あ。"), ("字幕", "")], \
+            "日：前的无标记行和日：配成倒序对（字幕随朗读）；末尾中文行单成一段"
+        assert split_reply_segments("中：就一句\n日：あ。") == [("就一句", "あ。")], \
+            "中：在前日：在后也配一段"
+        assert split_reply_segments("日：あ。\n日：い。\n中：只给第二段字幕") == \
+            [("", "あ。"), ("只给第二段字幕", "い。")], "没中：的段字幕给空，朗读照旧"
+        assert split_reply_segments("纯中文没有日语行") == [("纯中文没有日语行", "")]
+        assert split_reply("日：あ。\n中：一。\n日：い。\n中：二。") == ("一。 二。", "あ。 い。"), \
+            "split_reply 把多段合并成一条（记录/历史用）"
+
         # 3.12d) AI陪玩开关：默认开；save_key 只回写一个键，坏 JSON 不覆盖
         import config as _cfgmod
 
@@ -829,6 +848,23 @@ def main() -> None:
                 self.brain = _FakeAipedBrain()
                 self.ui = _queue.Queue()
                 self.speak_q = _queue.Queue()
+                self._seg_seq = 0
+
+            def _emit_segments(self, segments, *, model_label="", source=None):
+                """与 main._emit_segments 同形：发首段 text+speak，余段只排 speak。"""
+                segs = [(z, j) for z, j in segments if (z or j)]
+                if not segs:
+                    return 0
+                self._seg_seq += 1
+                sid = self._seg_seq
+                zh, ja = segs[0]
+                self.ui.put(("text", {"text": zh, "sub_id": sid,
+                                      "wait_voice": bool(ja),
+                                      "model": model_label, "source": source}))
+                self.speak_q.put((sid, ja))
+                for _zh2, ja2 in segs[1:]:
+                    self.speak_q.put((sid, ja2))
+                return sid
 
         fb = _FakeBuddy()
         original_capture = _aiped.capture_game_screen
