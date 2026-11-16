@@ -49,7 +49,7 @@ MAX_WIDTH = 900
 MOD_ALT, MOD_CONTROL, MOD_SHIFT = 0x1, 0x2, 0x4
 WM_HOTKEY = 0x0312
 HK_INPUT, HK_SNIP = 1, 2
-IDLE_MIN_GAP_SEC = 300.0  # 闲时（没玩游戏）最快每 5 分钟看一眼；游戏里不设此下限
+IDLE_MIN_GAP_SEC = 180.0  # 闲时（没玩游戏）最快每 3 分钟看一眼；游戏里不设此下限
 IDLE_PRESENT_SEC = 300.0  # 闲时判人在：距上次键鼠输入 < 5 分钟算「在用电脑」
 
 
@@ -919,8 +919,8 @@ class BuddyApp:
     # ---------------- 自动巡视线程 ----------------
 
     def _effective_gap(self) -> float:
-        """当前生效的主动看间隔：闲时（游戏离线）夹到 ≥5 分钟（用户定的最快频率），
-        游戏里用 cadence 原值（高挡最快 1 分钟）。cadence.gap 原值不动，切回游戏立即生效。"""
+        """当前生效的主动看间隔：闲时（游戏离线）夹到 ≥3 分钟（用户定的最快频率），
+        游戏里用 cadence 原值。cadence.gap 原值不动，切回游戏立即生效。"""
         gap = self.cadence.gap
         if not self._game_online():
             gap = max(gap, IDLE_MIN_GAP_SEC)

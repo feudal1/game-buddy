@@ -49,7 +49,7 @@ DEFAULTS: dict[str, Any] = {
         "y": None,
     },
     # 事件触发的自动吐槽最小间隔（秒）；主动说话（热键）不受限
-    "min_auto_interval_sec": 60,
+    "min_auto_interval_sec": 180,
     # AI陪玩总开关：false = 不主动说话（自动巡视 + 闲时看一眼都停），热键照常。
     # 任务栏「AI陪玩」按钮经 8796 {"cmd":"ai_buddy","on":...} 切换，切换后只回写这一个键
     "ai_buddy": True,
@@ -66,7 +66,7 @@ DEFAULTS: dict[str, Any] = {
     # 「第一次」变化（看到↔没看到、开机首次）直接回到 pivot_sec；用户主动说话 = 看到。
     # 开机起始间隔 = pivot_sec；摄像头没拍到 / 标签不确定的轮次不调频率
     "buddy_cadence": {
-        "min_gap_sec": 60,
+        "min_gap_sec": 180,
         "max_gap_sec": 43200,
         "pivot_sec": 1200,
     },
@@ -124,7 +124,7 @@ DEFAULTS: dict[str, Any] = {
     "re4": {"enabled": True, "poll_sec": 1.0, "state_file": ""},
     # 连麦循环（仅 ai_mode=proxy 时生效）：AI每段话读完后，读最新战况继续说
     # mode: always = 一直接着说；off = 不主动说话（默认，只回应热键唤起）
-    "speak_loop": {"mode": "off", "min_gap_sec": 60},
+    "speak_loop": {"mode": "off", "min_gap_sec": 180},
     # 多段回复段间停顿（秒）：每念完一小句停一会再念下一句（2026-11-16）
     "seg_gap_sec": 10,
     # 角色卡（app/characters.py）：voice_style 口风提示 + tts 配方（gsv_preset/gsv_infer）。
