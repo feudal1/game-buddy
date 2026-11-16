@@ -84,6 +84,11 @@ DEFAULTS: dict[str, Any] = {
     # 联动调固件 /sleep /wake（旧固件 404 = 要先更新固件）。游戏里巡视不碰摄像头
     # （2026-11-03 起调频靠对话），整场休眠到退出。
     "idle_cam": {"minutes": 0, "url": "http://192.168.1.50:8080", "angle": None, "speed": 5, "game_sleep": True},
+    # 闲时看一眼（游戏离线）AI 看哪里：{"type":"screen"}=整屏，
+    # {"type":"window","hwnd":N,"exe":"x.exe","title":"t"}=某个应用窗口
+    # （hwnd 只在本机当前会话有效，重开按 exe 找回同进程最大窗口）。
+    # 对话窗（Ctrl+Alt+G）顶部下拉框切换；默认 Edge。
+    "idle_watch": {"type": "window", "exe": "msedge.exe", "title": ""},
     "glm_api": {
         "base_url": "https://open.bigmodel.cn/api/paas/v4",
         "model": "glm-5.3-flash",

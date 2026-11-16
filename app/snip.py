@@ -74,32 +74,47 @@ _GAME_EXE_NAMES = (
 )
 
 
-def _game_window_rect() -> tuple[int, int, int, int] | None:
-    """找受支持游戏主窗口的屏幕矩形 (left, top, right, bottom)。
-
-    枚举顶层可见窗口 → 进程名匹配游戏 exe → GetWindowRect。
-    找不到/最小化（IsIconic，rect 会是 -32000）返回 None。
-    """
+def _pid_exe_name(pid: int) -> str:
+    """进程可执行文件名（小写）。句柄打不开返回 ""。"""
     import ctypes
     from ctypes import wintypes
 
-    user32 = ctypes.windll.user32
     kernel32 = ctypes.windll.kernel32
-    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
-    found: dict = {}
-
-    def pid_exe_name(pid: int) -> str:
-        h = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
-        if not h:
-            return ""
-        try:
-            buf = ctypes.create_unicode_buffer(260)
-            size = wintypes.DWORD(260)
-            if kernel32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)):
-                return buf.value.rsplit("\\", 1)[-1].lower()
-        finally:
-            kernel32.CloseHandle(h)
+    h = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
         return ""
+    try:
+        buf = ctypes.create_unicode_buffer(260)
+        size = wintypes.DWORD(260)
+        if kernel32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)):
+            return buf.value.rsplit("\\", 1)[-1].lower()
+    finally:
+        kernel32.CloseHandle(h)
+    return ""
+
+
+def _window_title(hwnd: int) -> str:
+    import ctypes
+
+    user32 = ctypes.windll.user32
+    n = user32.GetWindowTextLengthW(hwnd)
+    if n <= 0:
+        return ""
+    buf = ctypes.create_unicode_buffer(n + 1)
+    user32.GetWindowTextW(hwnd, buf, n + 1)
+    return buf.value
+
+
+def _enum_top_windows() -> list[dict]:
+    """顶层可见且未最小化的窗口：{hwnd, exe, title, rect}。排除本进程
+    自己的窗（字幕窗/对话窗别列进「闲时看」选择器也别截进去）。"""
+    import ctypes
+    import os
+    from ctypes import wintypes
+
+    user32 = ctypes.windll.user32
+    own_pid = os.getpid()
+    wins: list[dict] = []
 
     WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 
@@ -108,16 +123,90 @@ def _game_window_rect() -> tuple[int, int, int, int] | None:
             return True
         pid = wintypes.DWORD()
         user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-        name = pid_exe_name(pid.value)
-        if name and (name in _GAME_EXE_NAMES or name.startswith("fivem")):
-            r = wintypes.RECT()
-            if user32.GetWindowRect(hwnd, ctypes.byref(r)):
-                found["rect"] = (r.left, r.top, r.right, r.bottom)
-                return False
+        if pid.value == own_pid:
+            return True
+        r = wintypes.RECT()
+        rect = (r.left, r.top, r.right, r.bottom) if user32.GetWindowRect(
+            hwnd, ctypes.byref(r)) else None
+        wins.append({"hwnd": int(hwnd), "exe": _pid_exe_name(pid.value),
+                     "title": _window_title(hwnd), "rect": rect})
         return True
 
     user32.EnumWindows(WNDENUMPROC(cb), 0)
-    return found.get("rect")
+    return wins
+
+
+def _game_window_rect() -> tuple[int, int, int, int] | None:
+    """找受支持游戏主窗口的屏幕矩形 (left, top, right, bottom)。
+
+    枚举顶层可见窗口 → 进程名匹配游戏 exe → GetWindowRect。
+    找不到/最小化（IsIconic，rect 会是 -32000）返回 None。
+    """
+    for w in _enum_top_windows():
+        exe = w["exe"]
+        if exe and (exe in _GAME_EXE_NAMES or exe.startswith("fivem")) and w["rect"]:
+            return w["rect"]
+    return None
+
+
+def list_app_windows() -> list[dict]:
+    """对话窗「闲时让AI看哪个应用」选择器的窗口清单：有标题的顶层应用窗，
+    [{hwnd, exe, title}]，按 exe+title 排序。"""
+    wins = [w for w in _enum_top_windows() if w["title"].strip() and w["rect"]]
+    wins.sort(key=lambda w: (w["exe"], w["title"]))
+    return [{"hwnd": w["hwnd"], "exe": w["exe"], "title": w["title"].strip()}
+            for w in wins]
+
+
+def resolve_watch_window(watch: dict) -> tuple[int | None, str]:
+    """对话窗选的「闲时看」目标 → (hwnd, 当前标题)。
+
+    保存的 hwnd 还在就先认它（用户选的那个窗）；失效/没存就按 exe 重找，
+    同名进程多个窗取面积最大的（一般是主窗口）。找不到返回 (None, "")。
+    """
+    import ctypes
+
+    user32 = ctypes.windll.user32
+    hwnd = int(watch.get("hwnd") or 0)
+    if hwnd and user32.IsWindow(hwnd) and user32.IsWindowVisible(hwnd) \
+            and not user32.IsIconic(hwnd):
+        return hwnd, _window_title(hwnd)
+    exe = str(watch.get("exe") or "").lower()
+    if not exe:
+        return None, ""
+    best: tuple[int, dict] | None = None
+    for w in _enum_top_windows():
+        if w["exe"] == exe and w["rect"]:
+            r = w["rect"]
+            area = (r[2] - r[0]) * (r[3] - r[1])
+            if best is None or area > best[0]:
+                best = (area, w)
+    return (best[1]["hwnd"], best[1]["title"]) if best else (None, "")
+
+
+def grab_window_b64(hwnd: int) -> str:
+    """只截某个应用窗口的可见边框（JPEG base64，任意线程可调）。
+
+    窗口没了/最小化抛 ValueError，调用方回落全屏。
+    """
+    import ctypes
+    from ctypes import wintypes
+
+    from PIL import ImageGrab
+
+    user32 = ctypes.windll.user32
+    if not user32.IsWindow(hwnd) or not user32.IsWindowVisible(hwnd) \
+            or user32.IsIconic(hwnd):
+        raise ValueError("窗口不存在或已最小化")
+    r = wintypes.RECT()
+    # DWMWA_EXTENDED_FRAME_BOUNDS=9：真实可见边框（GetWindowRect 多算 ~8px 阴影边）
+    if ctypes.windll.dwmapi.DwmGetWindowAttribute(
+            wintypes.HWND(hwnd), wintypes.DWORD(9), ctypes.byref(r),
+            wintypes.DWORD(ctypes.sizeof(r))) != 0:
+        if not user32.GetWindowRect(hwnd, ctypes.byref(r)):
+            raise ValueError("拿不到窗口矩形")
+    return _grab_resized_b64(ImageGrab.grab(
+        bbox=(r.left, r.top, r.right, r.bottom), all_screens=True))
 
 
 def grab_screen_b64() -> str:

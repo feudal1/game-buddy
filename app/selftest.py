@@ -391,6 +391,18 @@ def main() -> None:
         raw = _b64mod.b64decode(shot)
         assert raw[:3] == b"\xff\xd8\xff" and len(raw) > 10_000, "应为有效 JPEG"
 
+        # 「闲时看」窗口选择（对话窗下拉框）：窗口清单 + 按 exe 重找
+        from snip import grab_window_b64, list_app_windows, resolve_watch_window
+
+        wins = list_app_windows()
+        assert isinstance(wins, list) and all(
+            {"hwnd", "exe", "title"} <= set(w) for w in wins), \
+            "窗口清单项应有 hwnd/exe/title"
+        assert resolve_watch_window({"type": "window", "exe": "no_such_proc_xyz.exe"}) \
+            == (None, ""), "找不到的 exe 应返回 (None,'')"
+        assert resolve_watch_window({"type": "screen"}) == (None, ""), \
+            "整屏模式不该去解析窗口"
+
         from aiclient import DirectGLM as _DirectGLM
 
         glm_bad = _DirectGLM(base_url="http://127.0.0.1:1", model="m",
@@ -507,6 +519,8 @@ def main() -> None:
 
         defaults = _load_cfg()
         assert defaults["ai_buddy"] in (True, False), "配置应含 ai_buddy 开关"
+        assert _cfgmod.DEFAULTS["idle_watch"]["exe"] == "msedge.exe", \
+            "闲时看默认应是 Edge 窗口（用户 2026-11-16 定）"
         assert {"min_gap_sec", "max_gap_sec", "pivot_sec"} <= set(defaults["buddy_cadence"])
         assert _cfgmod.DEFAULTS["buddy_activity_level"] == "medium", \
             "挡位默认中挡（全距自动挡已移除；config.load 是默认+本机 config.json 合并值，别在这断言具体挡位）"

@@ -220,6 +220,7 @@ class BuddyApp:
 
         import tkinter as tk
         from tkinter import font as tkfont
+        from tkinter import ttk
 
         # ---- 字幕窗（root 本体）----
         self.root = tk.Tk()
@@ -263,6 +264,25 @@ class BuddyApp:
         self.music_label = tk.Label(self.win, text="", fg="#7a5c66",
                                     font=("Microsoft YaHei", 9), anchor="w")
         self.music_label.pack(fill="x", padx=8, pady=(0, 0))
+        # ---- 控件行：AI陪玩开关（同任务栏菜单 ai_buddy）+ 闲时让AI看哪个窗口 ----
+        ctl_bar = tk.Frame(self.win)
+        ctl_bar.pack(fill="x", padx=8, pady=(3, 0))
+        self._buddy_var = tk.BooleanVar(
+            value=bool(self.cfg.get("ai_buddy", True)))
+        tk.Checkbutton(
+            ctl_bar, text="AI陪玩", variable=self._buddy_var,
+            command=self._on_buddy_check,
+            font=("Microsoft YaHei", 9), anchor="w",
+        ).pack(side="left")
+        tk.Label(ctl_bar, text="闲时看：", fg="#555",
+                 font=("Microsoft YaHei", 9)).pack(side="left", padx=(10, 2))
+        self._watch_var = tk.StringVar()
+        self._watch_box = ttk.Combobox(
+            ctl_bar, textvariable=self._watch_var, state="readonly",
+            width=36, font=("Microsoft YaHei", 9))
+        self._watch_box.pack(side="left", fill="x", expand=True)
+        self._watch_box.bind("<<ComboboxSelected>>", self._on_watch_pick)
+        self._watch_choices: list[tuple[str, int | None, str, str]] = []
         self._wake_job = None
         from tkinter.scrolledtext import ScrolledText
         self.chat_history = ScrolledText(
@@ -611,7 +631,10 @@ class BuddyApp:
                     self.cfg["hotkeys"]["input"].get("key", "G")).upper())
             )
         self.hint_label.config(text=hint)
-        w, h = 640, 460
+        # 控件行回显最新状态：勾选框跟 _ai_buddy（任务栏也可能刚切过），下拉框重列窗口
+        self._buddy_var.set(self._ai_buddy)
+        self._refresh_watch_choices()
+        w, h = 640, 490
         x = (self.win.winfo_screenwidth() - w) // 2
         y = max(0, (self.win.winfo_screenheight() - h) // 2)
         self.win.geometry(f"{w}x{h}+{x}+{y}")
@@ -637,6 +660,7 @@ class BuddyApp:
             status = wake_status()
         except Exception:  # noqa: BLE001
             status = None
+        self._buddy_var.set(self._ai_buddy)  # 开窗期间任务栏切的也同步到勾选框
         if not status:
             text = "下次唤醒：游戏陪玩未连接"
         elif status.get("busy"):
@@ -651,6 +675,62 @@ class BuddyApp:
                 text = "下次唤醒：暂无计划"
         self.wake_label.config(text=text)
         self._wake_job = self.root.after(1000, self._update_wake_label)
+
+    def _on_buddy_check(self) -> None:
+        """对话窗顶部「AI陪玩」勾选框：同 8796 {"cmd":"ai_buddy"} / 任务栏开关一路。"""
+        self._set_ai_buddy(bool(self._buddy_var.get()))
+
+    def _on_watch_pick(self, _e=None) -> None:
+        """对话窗「闲时看」下拉框：选哪个应用窗口给AI看（打游戏时不受影响，
+        只看闲时看一眼）；选「整个屏幕」恢复全屏截。存 config idle_watch。"""
+        idx = self._watch_box.current()
+        if idx < 0 or idx >= len(self._watch_choices):
+            return
+        _label, hwnd, exe, title = self._watch_choices[idx]
+        if hwnd is None and not exe:
+            watch = {"type": "screen"}
+        else:
+            watch = {"type": "window", "hwnd": hwnd, "exe": exe, "title": title}
+        self.cfg["idle_watch"] = watch
+        try:
+            cfgmod.save_key("idle_watch", watch)
+        except (OSError, ValueError) as e:
+            log(f"闲时看窗口选择没存进 config.json（本次运行仍生效）: {e}")
+        log(f"闲时看: {_label}")
+        self.ui.put(("notice", f"闲时AI看：{_label}"))
+
+    def _refresh_watch_choices(self) -> None:
+        """对话窗打开时重列「闲时看」下拉框（窗口列表可能变了），并回显当前选择。"""
+        try:
+            from snip import list_app_windows
+            wins = list_app_windows()
+        except Exception as e:  # noqa: BLE001
+            log(f"闲时看窗口列表枚举失败: {e}")
+            wins = []
+        # (label, hwnd, exe, title)；hwnd None + exe 空 = 「整个屏幕」占位项
+        self._watch_choices = [("整个屏幕", None, "", "")]
+        labels = ["整个屏幕"]
+        for w in wins:
+            label = f"{w['exe']} — {w['title'][:40]}"
+            self._watch_choices.append((label, w["hwnd"], w["exe"], w["title"]))
+            labels.append(label)
+        watch = self.cfg.get("idle_watch") or {"type": "screen"}
+        cur = 0
+        if watch.get("type") == "window":
+            for i, (_l, hwnd, exe, _t) in enumerate(self._watch_choices):
+                if hwnd and (hwnd == watch.get("hwnd") or exe == watch.get("exe")):
+                    cur = i
+                    break
+            else:
+                # 保存的窗口现在没开：插个占位项回显，选中后仍按 exe 重找
+                exe = str(watch.get("exe") or "")
+                label = f"{exe or '?'} — {watch.get('title') or ''}（没在跑）"
+                self._watch_choices.append(
+                    (label, None, exe, str(watch.get("title") or "")))
+                labels.append(label)
+                cur = len(labels) - 1
+        self._watch_box.config(values=labels)
+        self._watch_box.current(cur)
 
     def _music_poll_loop(self) -> None:
         """Ctrl+Alt+G 对话窗的「现在在放什么歌」：每 5s 问一次 chat-proxy 听歌房状态，
@@ -1106,18 +1186,35 @@ class BuddyApp:
             self._observe_idle_input(False, f"闲时键鼠 {fmt_gap(idle_sec)} 没在动")
             return True  # 本轮已判断：人不在，跳过截图闲聊
         self._idle_busy = True
+        # 「闲时看」目标（对话窗下拉框，config idle_watch）：选了应用窗口就只截那个
+        # 窗给AI看（默认 Edge）；窗口没开/最小化/截图失败回落整屏，不空手而归。
+        watch = self.cfg.get("idle_watch") or {"type": "screen"}
+        win_title = ""
         try:
-            from snip import grab_screen_b64
+            img = ""
+            if watch.get("type") == "window":
+                from snip import grab_window_b64, resolve_watch_window
 
-            img = grab_screen_b64()
+                try:
+                    hwnd, win_title = resolve_watch_window(watch)
+                    if hwnd:
+                        img = grab_window_b64(hwnd)
+                except Exception as e:  # noqa: BLE001
+                    log(f"闲时看所选窗口截图失败（回落整屏）: {e}")
+            if not img:
+                from snip import grab_screen_b64
+
+                img = grab_screen_b64()
         except Exception as e:  # noqa: BLE001
             self._idle_busy = False
             log(f"闲时看屏幕截图失败: {e}")
             return False
         self._last_look_at = time.time()
         self._observe_idle_input(True, "闲时键鼠在动")  # 内部按新 _last_look_at 重排
+        seen = (f"这是他正在用的窗口《{win_title}》的截图。"
+                if win_title else "这是他的屏幕截图。")
         prompt = (
-            "你是用户的陪玩搭档，用户没在打游戏但在用电脑。这是他的屏幕截图。"
+            f"你是用户的陪玩搭档，用户没在打游戏但在用电脑。{seen}"
             "像熟人一样自然地说一两句口语：搭话或吐槽他屏幕上正在干的事；"
             "别复述数字、别列清单、别用书面语和 markdown。"
             "输出固定两行：第一行以「日：」开头写日语台词短句；"
