@@ -1,6 +1,8 @@
 -- game-buddy 陪玩数据源（生化危机4：重制版 / REFramework autorun）
--- 每秒把战况 JSON 写游戏根目录 re4_game_buddy_state.json
--- （REFramework 沙箱没有 os.getenv，CWD 就是游戏目录）；
+-- 每秒把战况 JSON 写 re4_game_buddy_state.json。
+-- 注意：REFramework 沙箱里 io.open 的相对路径实际落在 reframework\data\
+-- （不是游戏根目录！），且 os.remove/os.rename 不可靠（改名静默失败），
+-- 所以改名失败时退回直接写目标文件；
 -- game-buddy 按 mtime 停更 >20s 判下线，事件带单调 seq 消费端去重。
 -- 只读不改：本脚本不碰任何游戏数据（不写血量、不调 spawn）。
 
@@ -254,11 +256,19 @@ local function write_state(state)
     local body = try(function() return json.dump_string(state) end)
     if not body then return end
     local f = io.open(OUT_TMP, "wb")
-    if not f then return end
-    f:write(body)
-    f:close()
-    os.remove(OUT_PATH)
-    os.rename(OUT_TMP, OUT_PATH)
+    if f then f:write(body); f:close() end
+    -- 沙箱里 os.remove/os.rename 可能不存在或静默失败（2026-11-16 实测：
+    -- 只剩 .tmp、目标文件从未出现）。能原子改名最好，不行就把同一份 body
+    -- 直写目标文件——文件几百字节、每秒重写，偶发读到半个 JSON 下一秒就好。
+    local moved = try(function()
+        if os.remove then os.remove(OUT_PATH) end
+        if os.rename then return os.rename(OUT_TMP, OUT_PATH) end
+        return nil
+    end)
+    if not moved then
+        local g = io.open(OUT_PATH, "wb")
+        if g then g:write(body); g:close() end
+    end
 end
 
 re.on_frame(function()
@@ -269,4 +279,4 @@ re.on_frame(function()
     if state then write_state(state) end
 end)
 
-log.info("[game-buddy] RE4 状态探针已启动 → " .. OUT_PATH)
+log.info("[game-buddy] RE4 状态探针已启动 → reframework\\data\\" .. OUT_PATH)

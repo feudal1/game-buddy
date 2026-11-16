@@ -23,8 +23,9 @@
   队友伤害等需要远程调游戏函数的项不做。
 - RE4重制版（2026-11-16，`plugin/re4_game_state.lua` → `install_re4.py` 装进
   `reframework/autorun/game_buddy_state.lua`）：REFramework Lua 探针每秒采样
-  chainsaw.CharacterManager/InventoryManager/EquipmentManager 写游戏根目录
-  `re4_game_buddy_state.json`（REFramework 沙箱没有 os.getenv，探针写相对路径，CWD=游戏目录），
+  chainsaw.CharacterManager/InventoryManager/EquipmentManager 写
+  `reframework/data/re4_game_buddy_state.json`（**实测沙箱 io.open 相对路径落在 data/ 不是游戏根目录**，
+  且 os.rename 静默失败只剩 .tmp——探针已加直写兜底），
   `app/re4_reader.py` 按 watcher.Watcher 复用（事件：阵亡/大掉血/低血/回血/强敌出现与击杀/
   杀怪里程碑/换武器/弹药见底/大群涌出；强敌=max_hp≥1万）。敌人名只能拿到类型短名（如 Ch4faz0），
   中文映射要补的话改 re4_reader.py 或 lua 里的 KIND_CN；武器弹药字段名是 pcall 候选式，

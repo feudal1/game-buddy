@@ -8,8 +8,8 @@
 做什么：
   1. 检查游戏目录里已有 REFramework（dinput8.dll + reframework\\ 目录）
   2. 复制 plugin/re4_game_state.lua → reframework\\autorun\\game_buddy_state.lua
-  3. 把状态文件路径（游戏根目录\\re4_game_buddy_state.json）写进 app/config.json 的 re4.state_file
-     （REFramework 沙箱没有 os.getenv，探针按 CWD=游戏目录写相对路径）
+  3. 把状态文件路径（reframework\\data\\re4_game_buddy_state.json）写进 app/config.json 的 re4.state_file
+     （REFramework 沙箱里 io.open 的相对路径实际落在 reframework\\data\\，不是游戏根目录）
 
 探针只读不写游戏数据，REFramework 没装时按提示装 RE4.zip 版即可。重跑安全（覆盖升级）。
 """
@@ -73,8 +73,8 @@ def find_game_dir() -> Path | None:
 
 
 def state_file_path(game_dir: Path) -> Path:
-    """探针在 REFramework 沙箱里写相对路径（CWD=游戏目录），落在游戏根目录。"""
-    return game_dir / STATE_NAME
+    """探针在 REFramework 沙箱里写相对路径，实际落在 reframework\\data\\（不是游戏根目录）。"""
+    return game_dir / "reframework" / "data" / STATE_NAME
 
 
 def update_config(state_file: Path) -> None:
