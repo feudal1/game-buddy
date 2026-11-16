@@ -1734,7 +1734,10 @@ class BuddyApp:
             if self._seg_pending:
                 # 多段回复：这段读完排下一段（字幕+朗读）；整组读完才发
                 # voice_done（连麦续说按整组算一拍）。本段字幕由下段 text 顶掉。
-                if not spoken and self._screen_awake:
+                if spoken:
+                    # 每念完一小句停一会再念下一句（用户要求段间停顿）
+                    time.sleep(float(self.cfg.get("seg_gap_sec", 1.5) or 0))
+                elif self._screen_awake:
                     # 字幕模式（TTS 失败/本段无日语）：留点停留时间让人读完再换下段
                     time.sleep(2.5)
                 seg = self._seg_pending.popleft()
