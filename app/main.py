@@ -260,9 +260,18 @@ class BuddyApp:
         self.win.title("陪玩字幕")
         self.win.overrideredirect(True)
         self.win.attributes("-topmost", True)
-        self.hint_label = tk.Label(self.win, text="", fg="#777",
+        top_bar = tk.Frame(self.win)
+        top_bar.pack(fill="x", padx=8, pady=(6, 0))
+        self.hint_label = tk.Label(top_bar, text="", fg="#777",
                                    font=("Microsoft YaHei", 9))
-        self.hint_label.pack(fill="x", padx=8, pady=(6, 0))
+        self.hint_label.pack(side="left", fill="x", expand=True)
+        close_lbl = tk.Label(top_bar, text="✕", fg="#777",
+                             font=("Microsoft YaHei", 10), cursor="hand2",
+                             padx=4)
+        close_lbl.pack(side="right")
+        close_lbl.bind("<Button-1>", lambda e: self._hide_input())
+        close_lbl.bind("<Enter>", lambda e: close_lbl.config(fg="#c04040"))
+        close_lbl.bind("<Leave>", lambda e: close_lbl.config(fg="#777"))
         self.wake_label = tk.Label(self.win, text="", fg="#555",
                                    font=("Microsoft YaHei", 9), anchor="w")
         self.wake_label.pack(fill="x", padx=8, pady=(2, 0))
