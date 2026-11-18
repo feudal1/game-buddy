@@ -1187,10 +1187,20 @@ class BuddyApp:
     def _set_ai_buddy(self, on: bool) -> None:
         """AI陪玩开关（8796 {"cmd":"ai_buddy"} ← 任务栏按钮）：关 = 自动巡视 + 闲时看一眼都停，热键照常。
 
+        关掉立即闭嘴：未念的段/排队的朗读/积压的战况事件全丢（seg_gap 180s 时
+        十几段能拖着播半小时），当前正在念的一句放完自然收尾（同用户开口让路）。
         只回写 config.json 的 ai_buddy 一个键（重启后保持）。
         """
         self._ai_buddy = on
         self.cfg["ai_buddy"] = on
+        if not on:
+            self._seg_pending.clear()
+            self.pending_events = []
+            try:
+                while True:
+                    self.speak_q.get_nowait()
+            except queue.Empty:
+                pass
         try:
             cfgmod.save_key("ai_buddy", on)
         except (OSError, ValueError) as e:
@@ -1555,14 +1565,17 @@ class BuddyApp:
                                     p.get("brain_note"))
 
             now = time.time()
-            if self.pending_events and self._screen_awake \
+            if self.pending_events and not self._ai_buddy:
+                self.pending_events = []  # AI陪玩关闭期间来的战况事件直接丢，重开不补旧账
+            elif self.pending_events and self._screen_awake \
                     and now - self.last_auto >= auto_gap:
                 events, self.pending_events = self.pending_events, []
                 self.last_auto = now
                 self._call("（战况）" + "；".join(events), manual=False,
                            requeue_on_fail=True)
-            elif voice_done and loop_mode == "always" and self._game_online() \
-                    and self._screen_awake and now - self.last_loop >= loop_gap:
+            elif voice_done and self._ai_buddy and loop_mode == "always" \
+                    and self._game_online() and self._screen_awake \
+                    and now - self.last_loop >= loop_gap:
                 self.last_loop = now
                 self._call(self._loop_prompt(), manual=False, requeue_on_fail=False)
 
@@ -1793,13 +1806,17 @@ class BuddyApp:
                     # 每念完/显示完一小句停 seg_gap 再换段（用户定的节拍；
                     # 息屏锁屏没人看/听，直接跳过不拖时间）
                     time.sleep(float(self.cfg.get("seg_gap_sec", 10) or 0))
-                seg = self._seg_pending.popleft()
-                nxt_id = self._next_sub_id()
-                self.speak_q.put({"sub_id": nxt_id, "ja": seg["ja"],
-                                  "zh": seg["zh"],
-                                  "model": seg.get("model", ""),
-                                  "source": seg.get("source")})
-                continue
+                try:
+                    seg = self._seg_pending.popleft()
+                except IndexError:  # 关掉/用户打断时 _seg_pending 刚被清空
+                    seg = None
+                if seg is not None:
+                    nxt_id = self._next_sub_id()
+                    self.speak_q.put({"sub_id": nxt_id, "ja": seg["ja"],
+                                      "zh": seg["zh"],
+                                      "model": seg.get("model", ""),
+                                      "source": seg.get("source")})
+                    continue
             if spoken:
                 # 读完了 → 关这条字幕，并通知连麦循环读取最新战况继续生成
                 self.ui.put(("sub_hide", sub_id))

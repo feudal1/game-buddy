@@ -888,7 +888,7 @@ def main() -> None:
         assert resp["say"] == "收到啦，跟着你", resp
         assert resp["commands"] == [{"action": "follow"}], resp
         assert fb.brain.last_images == ["fake-game-screen"], "GTA5 人物短对话也应带图以读取剧情字幕"
-        assert _aiped._next_auto_at - _aiped._last_llm == 300
+        assert abs(_aiped._next_auto_at - _aiped._last_llm - 300) < 0.01
         wake = _aiped.wake_status()
         assert wake and abs(wake["next_at"] - time.time()
                             - (_aiped._next_auto_at - time.monotonic())) < 2, wake
