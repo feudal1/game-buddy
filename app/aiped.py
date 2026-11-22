@@ -23,6 +23,7 @@ from musicctl import extract_music_cmd, run_music_action
 AUTO_TICK_SEC = 180      # 无事件时多久自主说一句（2026-11-04 由 45s 调大：说话太频繁）
 DAMAGE_COOLDOWN_SEC = 8  # 受伤类事件的限频
 PROX_COOLDOWN_SEC = 20   # 距离传感器事件限频（too_close/vehicle_close 条件持续时防刷屏）
+GAME_EVENT_COOLDOWN_SEC = 15  # coh2 等桥上报的战况事件限频
 STORY_OCR_INTERVAL_SEC = 10
 STORY_FLOW_MAX_LINES = 48
 STORY_FLOW_MAX_AGE_SEC = 900
@@ -205,24 +206,32 @@ def build_user_text(state: dict) -> tuple[str, bool]:
         has_damage = any(e.get("type") in ("damage", "ped_down") for e in events)
         has_vehicle = any(e.get("type") in ("board_vehicle", "exit_vehicle") for e in events)
         has_prox = any(e.get("type") in ("too_close", "vehicle_close") for e in events)
+        has_game_event = any(e.get("type") == "game_event" for e in events)
         auto_due = _next_auto_at if _next_auto_at else _last_llm + AUTO_TICK_SEC
         context = state.get("context") or {}
         cutscene = context.get("source") == "gta5-story" and context.get("cutscene")
         need = (
             has_user
+            or (not cutscene and has_game_event and now - _last_llm >= GAME_EVENT_COOLDOWN_SEC)
             or (not cutscene and has_damage and now - _last_llm >= DAMAGE_COOLDOWN_SEC)
             or (not cutscene and has_vehicle)
             or (not cutscene and has_prox and now - _last_llm >= PROX_COOLDOWN_SEC)
             or (not cutscene and not has_user and not has_damage and not has_vehicle
-                and not has_prox and now >= auto_due)
+                and not has_prox and not has_game_event and now >= auto_due)
         )
     lines: list[str] = []
     if has_user:
         texts = [str(e.get("text") or "").strip()
                  for e in events if e.get("type") == "user_text"]
         lines.append("玩家在游戏里对你说：" + " / ".join(t for t in texts if t))
-    elif has_damage or has_vehicle or has_prox:
+    elif has_damage or has_vehicle or has_prox or has_game_event:
         notes = []
+        if has_game_event:
+            ge = [str(e.get("text") or "").strip()
+                  for e in events if e.get("type") == "game_event"]
+            ge = [t for t in ge if t]
+            if ge:
+                notes.append("战况：" + "；".join(ge))
         if has_damage:
             hurt_ped = any(e.get("who") == "ped" for e in events if e.get("type") == "damage")
             down = any(e.get("type") == "ped_down" for e in events)
@@ -321,6 +330,13 @@ def build_user_text(state: dict) -> tuple[str, bool]:
             lines.append("这是 Sifu（师父）单机动作游戏，你是玩家身边的 AI 同伴。"
                          "可用动作一律以 context.sifu_help 声明的为准（follow/goto/stop/recall/despawn 等），"
                          "sifu_help 没列的动作不要声称可用；该游戏没有枪械和载具，不要给武器或开车指令。")
+        if context.get("source") == "coh2":
+            lines.append("这是《英雄连2》旁观模式：AI指挥官正在代打整支军队，玩家不操作任何单位、只旁观战况。"
+                         "你就是指挥官的解说人格：依据 context 的战况字段解说——mode 是接管模式"
+                         "（observe_transfer=部队已移交AI队友，observe_auto=脚本直接驾驶玩家部队），"
+                         "us_pts/them_pts 是双方占领的战略点数，strike 是突击队规模，last_events 是最近战报。"
+                         "玩家说的话是对你的聊天，不是游戏内指令。你无法向游戏下发任何动作，"
+                         "不要输出「动：」行；也不要声称自己指挥了某个具体行动——战报以外的战况不要编造。")
         if context.get("weapon_help"):
             lines.append('支持 give_weapon 给你自己发枪并立即手持，车内也能发：动：[{"action":"give_weapon","weapon":"武器名","ammo":弹药}]，'
                          'weapon 必须是 WEAPON_* 枪械名，白名单以 context.weapon_help 为准（该字段缺失时不能使用），ammo 可省略默认250；'
