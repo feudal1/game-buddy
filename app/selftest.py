@@ -792,6 +792,13 @@ def main() -> None:
         })
         assert "give_weapon" not in bare_txt and "shoot_help" not in bare_txt
         assert "shoot_ped" not in bare_txt
+        fw_txt, fw_need = _aiped.build_user_text({
+            "context": {"source": "feudalworld", "same_vehicle": False},
+            "events": [{"type": "user_text", "text": "跳一下"}],
+        })
+        assert fw_need and "FeudalWorld" in fw_txt and "可用 action 只有" in fw_txt
+        assert "jump" in fw_txt and "follow" in fw_txt
+        assert "give_weapon" not in fw_txt and "last_action" not in fw_txt
         _aiped._last_llm = time.monotonic()  # 模拟 handle_state 刚成功对话过
         _, need = _aiped.build_user_text({"events": []})
         assert not need, "刚说过话，无事件不应触发"
@@ -887,6 +894,7 @@ def main() -> None:
             ensure_ascii=False).encode("utf-8"))
         assert resp["say"] == "收到啦，跟着你", resp
         assert resp["commands"] == [{"action": "follow"}], resp
+        assert resp["user"] is True, resp
         assert fb.brain.last_images == ["fake-game-screen"], "GTA5 人物短对话也应带图以读取剧情字幕"
         assert abs(_aiped._next_auto_at - _aiped._last_llm - 300) < 0.01
         wake = _aiped.wake_status()
@@ -907,6 +915,7 @@ def main() -> None:
         assert _aiped.queue_manual_text("现在请跟我上车", "user-selected-screen")
         resp3 = _aiped_post(b'{"events": []}')
         assert resp3["commands"] == [{"action": "follow"}], resp3
+        assert resp3["user"] is True, resp3
         assert fb.brain.calls == 2
         assert "上车" in fb.brain.last_text
         assert "enter_vehicle" in fb.brain.last_text

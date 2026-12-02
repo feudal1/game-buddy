@@ -63,6 +63,18 @@ COMMAND_DOC = (
     "剧情评价不要每次都说，连续两次剧情点评至少间隔 5 分钟；玩家正在操作或战斗时少插话。"
 )
 
+FEUDALWORLD_COMMAND_DOC = (
+    "如需在游戏里做动作，在回复最后追加一行「动：」，内容是 JSON 数组。"
+    "可用 action 只有：follow(跟随玩家)/wait(原地等候)/explore(附近散步)/jump(跳一次后等候)。"
+    "没有动作就不加这行；一次一般只下发一个动作。"
+    "玩家上赛车时，只要你处于 follow，游戏身体会自动坐上乘客位；玩家下车后也会自动下车，"
+    "不要输出 enter_vehicle/exit_vehicle/goto/shoot 等本题不支持的动作。"
+    "you.pos 是玩家位置、ped.pos 是你自己的位置，x/z 是水平坐标、y 是高度；"
+    "you.in_vehicle/ped.in_vehicle 是各自是否在载具内，context.same_vehicle 表示是否同车。"
+    "每次回复最后另加独立一行「等：秒数」，决定下次主动开口的等待时间（30到3600秒）。"
+    "通常等30到120秒，最多300秒；玩家主动说话仍立即回应。"
+)
+
 _log = print  # start_server 时换成 main.log，落 game_buddy.log
 _lock = threading.Lock()
 _dialogue_lock = threading.Lock()
@@ -276,11 +288,14 @@ def build_user_text(state: dict) -> tuple[str, bool]:
     if isinstance(in_vehicle, bool):
         lines.append("[你的实际上车状态] " + (
             "游戏确认你已在车内。" if in_vehicle else "游戏确认你目前未在车内，上车尚未成功。"))
-    lines.append(COMMAND_DOC)
-    lines.append('context.last_action 是最近一批动作的执行结果（数组，每项含 action/ok/detail），'
-                 '据此如实回复每个动作的成功或失败原因；它只反映最近一批指令，之后以最新状态为准。')
-    lines.append('ped.kills 是你已击杀目标的计数（游戏端统计）；字段缺失时不要编造击杀数，'
-                 'ped.shooting 只是开火状态，开火不等于击杀。')
+    if (state.get("context") or {}).get("source") == "feudalworld":
+        lines.append(FEUDALWORLD_COMMAND_DOC)
+    else:
+        lines.append(COMMAND_DOC)
+        lines.append('context.last_action 是最近一批动作的执行结果（数组，每项含 action/ok/detail），'
+                     '据此如实回复每个动作的成功或失败原因；它只反映最近一批指令，之后以最新状态为准。')
+        lines.append('ped.kills 是你已击杀目标的计数（游戏端统计）；字段缺失时不要编造击杀数，'
+                     'ped.shooting 只是开火状态，开火不等于击杀。')
     if (state.get("context") or {}).get("source") == "gta5-story":
         lines.append("这是 GTA5 故事模式。剧情信息来自附带截图中可读出的字幕和任务提示；context.mission 只表示任务状态，不能据此猜任务内容。")
         with _lock:
@@ -326,6 +341,10 @@ def build_user_text(state: dict) -> tuple[str, bool]:
     else:
         # FiveM 等其它桥：武器/射击能力由游戏端 context 的 *_help 字段声明，
         # 旧版资源没有这些字段时不能提，避免 AI 声称发枪成功但游戏没执行。
+        if context.get("source") == "feudalworld":
+            lines.append("这是浏览器 3D 游戏 FeudalWorld：你是玩家身边的人形伙伴 AI 小伴。"
+                         "身体动作只做跟随/等候/散步/跳跃；玩家开赛车时跟随状态会自动乘到乘客位。"
+                         "你没有枪械、战斗、驾驶和任意寻路能力，不要输出本题不支持的动作。")
         if context.get("source") == "sifu":
             lines.append("这是 Sifu（师父）单机动作游戏，你是玩家身边的 AI 同伴。"
                          "可用动作一律以 context.sifu_help 声明的为准（follow/goto/stop/recall/despawn 等），"
@@ -421,7 +440,12 @@ def _handle_state_locked(buddy, state: dict) -> dict:
         except Exception as e:  # screenshot failure must not discard user input
             _log(f"aiped 截屏失败，继续文字对话: {e}")
     if images:
-        user_text += "\n[当前游戏截图] 优先转写清晰可见的 GTA5 对话字幕、任务目标和提示，再据此理解剧情；无法辨认的文字不要猜。"
+        if source == "feudalworld":
+            user_text += "\n[当前游戏截图] 这是 FeudalWorld 画面；只把清晰可见的场景、角色和界面文字当作补充，无法确认的不要猜。"
+        elif source == "gta5-story":
+            user_text += "\n[当前游戏截图] 优先转写清晰可见的 GTA5 对话字幕、任务目标和提示，再据此理解剧情；无法辨认的文字不要猜。"
+        else:
+            user_text += "\n[当前游戏截图] 把清晰可见的画面和界面文字当作补充，无法确认的不要猜。"
     try:
         reply = buddy.brain.chat(user_text, images=images)
     except AIOnlineError as e:
@@ -447,11 +471,16 @@ def _handle_state_locked(buddy, state: dict) -> dict:
     segs = split_reply_segments(reply)
     zh = " ".join(z for z, _ in segs if z).strip()
     if not zh:
-        return {"say": "", "commands": commands}
-    buddy._emit_segments(segs, source=source,
-                         model_label=getattr(buddy.brain, "last_model_label", "") or "")
-    _log(f"aiped: {zh}  动作={commands or '无'} 下次等待={wait}s")
-    return {"say": zh, "commands": commands}
+        result = {"say": "", "commands": commands}
+    else:
+        result = {"say": zh, "commands": commands}
+    if has_user:
+        result["user"] = True
+    if zh:
+        buddy._emit_segments(segs, source=source,
+                             model_label=getattr(buddy.brain, "last_model_label", "") or "")
+        _log(f"aiped: {zh}  动作={commands or '无'} 下次等待={wait}s")
+    return result
 
 
 def _make_handler(buddy):
