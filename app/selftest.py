@@ -384,7 +384,10 @@ def main() -> None:
         # 3.12) 自动巡视：全屏抓图 + 配置项 + GLM 直连错误路径
         import base64 as _b64mod
 
+        from config import DEFAULTS as _DEFAULT_CFG
         from config import load as _load_cfg
+        assert _DEFAULT_CFG["ai_mode"] == "buddy", \
+            "默认应走陪玩 AI supervisor，legacy zcode/swe 才会直连 CLI"
         assert _load_cfg()["auto_chat_minutes"] >= 0, "配置应含 auto_chat_minutes"
         from snip import grab_screen_b64
 

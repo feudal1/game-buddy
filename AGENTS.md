@@ -1,7 +1,7 @@
 # AGENTS.md — game-buddy
 
 - 话题台账（2026-12-03，`app/topics.py` + ignored `app/topics.json`）：陪玩 AI 的长期记忆——用户交代需要跟进的事（修问题/盯进度/等结果）由 AI 自己判断开「题：开 标题」、了结「题：结 编号」、卡住等人「题：停 编号」、恢复「题：续 编号」、补进展「题：记 编号 内容」，一行式指令同「歌：」「动：」风格，不显示不朗读；台账每轮注入 BuddyBrain system（`[话题台账]`），跨每小时上下文重置不丢。用户明确要求：不要复杂标签/不训练小模型/不搞分类器，普通对话和任务的区分全交给主模型；`_call` 和 aiped 游戏内对话都抽取，devin_done 回报链（allow_devin=False）照样能结话题。MCP `devin_progress` 会带台账（文件存储跨进程可读），Devin 子代理能看到用户在跟进什么。
-- 陪玩 AI 派遣 Devin（2026-12-03，`app/devintasks.py`）：agents-as-tools 的 KiraAI 式 XML 标签版——BuddyBrain system 里声明 `<devin>任务描述</devin>` 能力，陪玩 AI（supervisor，持有用户对话）自己决定把仓库开发/监控/调查类工作派给 Devin CLI 子代理（`devin acp` 全新干净会话，smart 权限）；标签在 `_call` 里剥离不进字幕，后台线程跑完经 `devin_done` job 回到 `_ai_worker`，再由 BuddyBrain 用 persona 口语向用户转述（`allow_devin=False` 防连锁派遣）。并发上限 2，任务要求自包含（worker 看不到对话）；用户原话「以后只和陪玩 AI 对话，陪玩 AI 自己调 Devin」。参考：`E:\别人的code\KiraAI`（@register.tool/tag）、openai-agents 的 agents-as-tools、langgraph supervisor。
+- 陪玩 AI 派遣 Devin（2026-12-03，`app/devintasks.py`）：agents-as-tools 的 KiraAI 式 XML 标签版——BuddyBrain system 里声明 `<devin>任务描述</devin>` 能力，陪玩 AI（supervisor，持有用户对话）自己决定把仓库开发/监控/调查类工作派给 Devin CLI 子代理（`devin acp` 全新干净会话，smart 权限）；标签在 `_call` 里剥离不进字幕，后台线程跑完经 `devin_done` job 回到 `_ai_worker`，再由 BuddyBrain 用 persona 口语向用户转述（`allow_devin=False` 防连锁派遣）。并发上限 2，任务要求自包含（worker 看不到对话）；用户原话「以后只和陪玩 AI 对话，陪玩 AI 自己调 Devin」。**必须跑 `ai_mode=buddy`（默认）；legacy `zcode/swe` 直连模式会绕过 supervisor。**参考：`E:\别人的code\KiraAI`（@register.tool/tag）、openai-agents 的 agents-as-tools、langgraph supervisor。
 - Devin/四足爬楼看守（2026-12-03，`app/devinwatch.py` + config `devin_watch`）：每 60s 只读扫描本机 Devin CLI `sessions.db`（状态推断同 devin-dashboard）与 `E:\code\quadruped-stairs\sim\runs` 日志/结果/训练进程；8797 `GET /api/devin-progress` 看汇总，proxy 模式 BuddyBrain system 也会带一行训练近况。停了先等 `stop_grace_sec`（默认 180s）排除换轮空档，且无相关 Devin 会话正在工作时才呼叫 `swe_cli.run_swe(... permission_mode=smart)` 去检查并续训（走 `devin acp` + credentials.toml `windsurf_api_key` 自动认证，2026-12-03 实测无需交互 `devin auth login`），默认冷却 1 小时、每日 3 次（状态在 ignored `app/devinwatch_state.json`）；Devin 呼叫失败时会本地后台续跑实物四足 autopilot 兜底，避免登录/额度问题让训练长期停摆。MCP 工具：`devin_progress`、`quadruped_training`、`quadruped_training_control(action=status/start)`；主仓库 `.devin/config.json` 已精确 allow 这三个 `mcp__gamebuddy__*` 工具。`start` 只后台启动实物四足 `sim/autopilot_realquad.py`，不提供停止，不替 quadruped-stairs 提交/推送。MCP stdio 响应必须带 JSON-RPC 2.0 的 `jsonrpc` 字段，否则 Devin 严格客户端能拉起进程但 `tools/list` 永远失败（2026-12-03 修过）。
 - 爬楼复盘改版（2026-12-03，用户：「爬楼梯也是话题，不用一直读，时不时看看进度/数据/图片，看有没有进展还是卡住等人来看」）：`devinwatch` 每 60s 扫描不变但 **round 事件默认静默**（`silent_kinds`）；新增 `progress_metrics`（rows 算距上次创新高轮数）+ `_stuck_check`（`stuck_rounds` 默认 25 轮没创新高 → 话题台账挂起 paused + 播报一次等人来看，恢复创新高自动 active）+ `_maybe_review`（`review_interval_sec` 默认 1800s 复盘：数据指标 + `extract_latest_frame_b64` cv2 抽最新一轮 mp4 中间帧喂 DirectGLM 判姿态，结论写话题备注静默 + 一条简短播报）。爬楼训练自动在 topics.json 建话题，complete → done。`scan_profile` 现在返回 rows。
 - 常驻形态（2026-12-03 补充）：ts-assistant chat-proxy 启动时会拉起轻量 `pythonw app/devinwatch.py`，不依赖游戏陪玩本体常驻；陪玩本体里的内嵌看守与独立看守用 Windows 命名互斥 `Local\GameBuddyDevinWatch` 协调，只有一方真正扫描，另一方待命接管。共享快照写在 ignored `app/devinwatch_status.json`，独立看守事件经 8796 `{"cmd":"say"}` 推给在线陪玩播报；陪玩不在线时自动续训仍照常。
@@ -16,15 +16,15 @@
   chat-proxy 侧 plainCompletion 有上游回退链（2026-11-08）：GLM 挂了自动换
   provider_config 里的 rabit/wawa 等 OpenAI 兼容供应商，全挂才算 AI 离线；
   本仓库不用感知（实现见 ts-assistant AGENTS.md「模型设置」末条）。
-- `ai_mode=zcode`/`swe`（默认 zcode，本机已切 swe）：热键/文字唤起走
-  `zcode_cli.run_zcode` 全新 ZCode 会话，或 `swe_cli.run_swe` 全新 Devin(SWE) 会话
-  （`devin.exe acp` NDJSON，cwd=E:/code；**不需要 `devin auth login` 交互登录态**——
+- `ai_mode=buddy`（2026-12-03 起默认，本机已切 buddy）：热键/文字唤起先进
+  BuddyBrain supervisor，是否派 Devin 由它用 `<devin>` 标签决定；长文本自动附图也走同一路，
+  不再被纯视觉 `_look_call` 截走。`proxy` 是 buddy 旧名；`zcode`/`swe` 仅保留为 legacy 直连模式
+  （唤起绕过陪玩 AI 直接进 `zcode_cli.run_zcode` / `swe_cli.run_swe` 新会话，不会走派遣标签）。
+  Devin worker 走 `devin.exe acp` NDJSON，cwd=E:/code；**不需要 `devin auth login` 交互登录态**——
   同 ts-assistant 出片窗口，直接读 `%APPDATA%/devin/credentials.toml` 的 `windsurf_api_key`
-  走 ACP `authenticate`，`session/set_mode` 用调用方给的 smart/bypass 等权限模式；
-  不能附图，截图仍走 `_look_call`）。
-  两个 CLI 都有额度/登录熔断（解析错误里的重置时间，无日期挡 30 分钟），
-  熔断期跳过进程启动直接回退。截图「看一眼」仍走 `_autochat_call` 直连 GLM 视觉；
-  **CLI 调用任何失败自动回退 `_call`→BuddyBrain→chat-proxy 回退链**（2026-11-09）。
+  走 ACP `authenticate`，`session/set_mode` 用调用方给的 smart/bypass 等权限模式。
+  CLI 有额度/登录熔断（解析错误里的重置时间，无日期挡 30 分钟）。截图「看一眼」仍走
+  `_autochat_call` 直连 GLM 视觉；legacy CLI 调用任何失败自动回退 `_call`→BuddyBrain→chat-proxy 回退链。
 - 双游戏：L4D2（SourceMod→JSON 文件）+ 怪猎世界（app/mhw_reader.py，ctypes 只读内存，
   特征码来自 HunterPie/longinus 的 monster-hunter-world.yaml，大版本更新后失配要同步该文件）。
   队友伤害等需要远程调游戏函数的项不做。

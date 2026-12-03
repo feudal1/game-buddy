@@ -11,11 +11,10 @@ CONFIG_PATH = Path(__file__).with_name("config.json")
 
 DEFAULTS: dict[str, Any] = {
     "enabled": True,
-    # ai_mode：zcode = 唤起直接连 ZCode 新会话（不走 chat-proxy/GLM API，
-    #          失败自动回退 chat-proxy 陪玩AI）；
-    #          swe = 唤起直接连 Devin(SWE) 新会话（devin.exe -p，失败同样回退）；
-    #          proxy = 走工作助手 chat-proxy（provider=zcode → GLM-5.3-Flash）
-    "ai_mode": "zcode",
+    # ai_mode：buddy = 默认 supervisor——用户对话先进陪玩 AI，由它决定是否派 Devin；
+    #          proxy = 同 buddy 的旧名（走工作助手 chat-proxy 回退链）；
+    #          zcode/swe = legacy 直连模式，唤起绕过陪玩 AI 直接进对应 CLI 新会话
+    "ai_mode": "buddy",
     "zcode": {
         "cli": "D:/zcode/resources/glm/zcode.cjs",
         "cwd": "E:/code",  # ZCode 会话工作目录（主仓库，按它的 AGENTS.md 干活）
@@ -41,7 +40,7 @@ DEFAULTS: dict[str, Any] = {
         "speak_events": True,
         "permission_mode": "smart",
     },
-    # ts-assistant chat-proxy（ai_mode=proxy 时用）
+    # ts-assistant chat-proxy（buddy/proxy supervisor 模式用）
     "chat_url": "http://127.0.0.1:8787/api/chat",
     # 模型路由：free = 免费模型优先（chat-proxy 把 :free 上游排最前，免费全挂才走付费兜底，
     # 不走 zcode/GLM）；zcode = 智谱 GLM-5.3-Flash（key 在工作助手「AI 模型 Key 设置」页填）
@@ -136,7 +135,7 @@ DEFAULTS: dict[str, Any] = {
     "gta5": {"enabled": True, "poll_sec": 1.0, "state_file": ""},
     # 生化危机4：重制版：state_file 由 install_re4.py 写入（REFramework Lua 探针写 %TEMP%）
     "re4": {"enabled": True, "poll_sec": 1.0, "state_file": ""},
-    # 连麦循环（仅 ai_mode=proxy 时生效）：AI每段话读完后，读最新战况继续说
+    # 连麦循环（buddy/proxy supervisor 模式生效）：AI每段话读完后，读最新战况继续说
     # mode: always = 一直接着说；off = 不主动说话（默认，只回应热键唤起）
     "speak_loop": {"mode": "off", "min_gap_sec": 180},
     # 多段回复段间停顿（秒）：每念完一小句停一会再念下一句；

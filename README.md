@@ -1,27 +1,27 @@
 # game-buddy — 游戏陪玩字幕（L4D2 + 怪猎世界 + GTA5，无 Electron）
 
-三游戏桌面陪玩。**默认模式（ai_mode=zcode）**：不主动说话，热键唤起直接连入
-**全新 ZCode 会话**（cwd=E:/code，走本机 ZCode 登录态，不经 chat-proxy/GLM API）：
+三游戏桌面陪玩。**默认模式（ai_mode=buddy）**：热键/文字唤起先进陪玩 AI
+（BuddyBrain supervisor，chat-proxy 回退链）；仓库开发/监控类任务由它自行用 `<devin>` 标签
+派给后台 Devin CLI 子代理，完成后再用人设口语转述：
 - **Ctrl+Alt+G**：统一文字对话入口，窗口内可滚动、复制双方历史，发送后保持打开，Esc 收起。历史保存在本机 `app/chat_history.jsonl`（不提交），重启加载最近 1000 条；从本版本起开始记录。FiveM 陪玩人物在线时，文字随下一次心跳交给人物，支持上车/跟随等动作，回复显示字幕并朗读；否则沿用普通陪聊入口。
 - FiveM 人物每次回复会自行选择下次主动发言的等待时间（30～3600 秒，无有效值时默认 180 秒）；主动对话不受等待时间限制。F9 游戏内输入仍可使用。
 - FiveM 用户对话（Ctrl+Alt+G/F9）默认附带新截图；自主发言距上次回复超过 180 秒时也附图，较短间隔不重复截图。截屏失败时继续文字对话。
 - GTA5 剧情模式使用 `E:\code\game-dev\gta5-story` 的 ScriptHookV ASI，同样接入上述对话/截图/语音/唤醒链路；单机用 Ctrl+Alt+G，F10 生成人物/归队、F11 开关人物。
-- **Ctrl+Alt+B**：框选截图 → 连图一起发给新 ZCode 会话（--attach）
+- **Ctrl+Alt+B**：框选截图 → 连图一起发给陪玩 AI 分析；长文字输入也会自动附当前画面
 
-游戏监控照常（L4D2 事件文件 / MHW 只读内存 / GTA5 .asi 状态文件），但在 zcode 模式下
-只记录不说话；想回到「AI连麦模式」（中文字幕+天津风日语朗读+读完接着聊），
-把 `ai_mode` 改 `proxy`、`speak_loop.mode` 改 `always`。
+游戏监控照常（L4D2 事件文件 / MHW 只读内存 / GTA5 .asi 状态文件）。需要连麦循环时
+把 `speak_loop.mode` 改 `always`。`ai_mode=zcode/swe` 是 legacy 直连 CLI 模式，
+会绕过陪玩 AI supervisor，因此不会触发 `<devin>` 派遣。
 
 ```
 L4D2 本地服 ──(SourceMod 插件)──▶ game_buddy_state.json ─┐
 GTA5 故事模式 ─(SHV .asi 插件)──▶ game_buddy_state_gta5.json ─┤
                                                         │+ MHW 进程内存(只读)
                                                         ▼
-Ctrl+Alt+G/B ──▶ app/main.py ──┬─[ai_mode=zcode]─▶ node zcode.cjs --prompt --cwd E:/code
-                               │                     （新会话/回复上字幕）
-                               └─[ai_mode=proxy]─▶ chat-proxy GLM-5.3-Flash → 两行输出
-                                                   （中文字幕+日：）→ 天津风 GSV 朗读
-                                                      （py -3.12 子进程）→ 读完→继续
+Ctrl+Alt+G/B ──▶ app/main.py ──[ai_mode=buddy]─▶ BuddyBrain / chat-proxy 回退链
+                                                  （中文字幕+日：）→ 天津风 GSV 朗读
+                                                  └─<devin>任务</devin>─▶ devin.exe acp 后台执行
+legacy: ai_mode=zcode ─▶ node zcode.cjs；ai_mode=swe ─▶ devin.exe acp（绕过 supervisor）
 游戏在线时 ─(游戏里巡视)─▶ 全屏截图 + 摄像头拍座位 ─▶ GLM 视觉 → 字幕+朗读，第三行「人：有/无」
 游戏离线时 ─(闲时看一眼)─▶ 转头摄像头 192.168.1.50:8080/snap ─▶ GLM 视觉 → 字幕+朗读+记录页
           两条共用一条自适应间隔：看到你 ÷2（最快 1 分钟）、没看到 ×2（最慢 12 小时）、
@@ -65,6 +65,7 @@ GTA5：进故事模式后游戏根目录出现 `game_buddy_state_gta5.json` 且�
 
 ## 配置 `app/config.json`（不在 git 里，`app/config.py` 是默认值）
 
+- `ai_mode`：`buddy`（默认）= 陪玩 AI supervisor，开发/监控任务由它派 Devin；`zcode`/`swe` = legacy 直连 CLI（不会走派遣）；`proxy` = buddy 旧名
 - `ai_provider`：`zcode`（默认）= 智谱 GLM-5.3-Flash，key 在工作助手「AI 模型 Key 设置」页填
 - `hotkeys.input/snip`：两个热键（ctrl/alt/shift/key）
 - `snip_ask_text`：`false`=框选后直接分析；`true`=先弹配文窗

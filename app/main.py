@@ -1555,7 +1555,7 @@ class BuddyApp:
         loop_cfg = self.cfg.get("speak_loop") or {}
         loop_mode = loop_cfg.get("mode", "off")
         loop_gap = int(loop_cfg.get("min_gap_sec", 18))
-        cli_mode = self.cfg.get("ai_mode", "zcode")
+        cli_mode = self.cfg.get("ai_mode", "buddy")
         zcode_mode = cli_mode in ("zcode", "swe")
         while True:
             time.sleep(0.5)
@@ -1604,7 +1604,9 @@ class BuddyApp:
                     "用一两组日/中口语向用户转达这个结果，别逐字念任务描述。",
                     manual=False, requeue_on_fail=False, allow_devin=False)
 
-            # zcode 模式：热键唤起（G/X 统一看图→GLM 视觉），战况事件只记录
+            # zcode/swe 是 legacy 直连模式：热键唤起绕过陪玩 AI 直接进 CLI。
+            # 默认 buddy supervisor 模式不走这里——用户对话先由陪玩 AI 持有，
+            # 是否派 Devin 由它用 <devin> 标签决定。
             if zcode_mode:
                 self.pending_events = []
                 for p in snips:
