@@ -8,6 +8,7 @@
 - 2026-11-04：游戏人物控制正本迁至 `E:\code\game-dev`：`fivem/` 是 FiveM Lua，`gta5-story/` 是 ScriptHookV 单机 ASI。两者复用 8809 协议；`context.source=gta5-story` 标识故事模式，任务栏 wake_source 同步返回。LLM 请求期间即使心跳暂时超过 10 秒，Ctrl+Alt+G 仍交给人物，避免掉回普通陪聊。构建/原生动作及 HTTP 自测见 game-dev README。
 - GTA5 剧情阅读：`app/aiped.py` 在游戏状态心跳在线时约每 10 秒做一次静默截图文字识别；去重后滚动保留最多 48 条/15 分钟，并将最近剧情流提供给正常人物对话。过场期间 game-dev ASI 保留只读心跳、移除同伴并丢弃过场动作。没有独立 OCR 引擎，使用现有视觉模型识别可见文字；不可辨认的字幕不能猜。
 
+- 上下文监控（2026-12-03，`app/contextmon.py` + autoshots 8797）：BuddyBrain 对话、DirectGLM 自动看图、vision fallback、GTA5 剧情 OCR 每轮都内存记录最近 120 次调用的 system/user/滚动历史构成来源、脱敏原始消息（图片 base64 只留大小占位）、模型/耗时/回复；页面 `http://127.0.0.1:8797/context`，API `GET /api/context-monitor` 摘要、`GET /api/context-monitor/<id>` 详情。监控含完整提示词，这两个接口不放 CORS（同源页面可读）；记录只在本进程内存，陪玩重启即清空。
 - 仓库职责：L4D2 实时战况陪玩字幕（SourceMod 数据源 + tkinter 桌面端 + TTS 连麦循环）。
   视觉原型在 python-tools/game_buddy（截图+VLM），本仓库是它的结构化数据继任者，**不用视觉监控游戏**。
 - AI 全部走工作助手 chat-proxy `http://127.0.0.1:8787/api/chat`

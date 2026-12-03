@@ -449,7 +449,8 @@ def _handle_state_locked(buddy, state: dict) -> dict:
         else:
             user_text += "\n[当前游戏截图] 把清晰可见的画面和界面文字当作补充，无法确认的不要猜。"
     try:
-        reply = buddy.brain.chat(user_text, images=images)
+        reply = buddy.brain.chat(user_text, images=images,
+                                 origin=f"游戏内人物/{source}")
     except AIOnlineError as e:
         _log(f"aiped 对话失败: {e}")
         return {"say": "", "commands": []}

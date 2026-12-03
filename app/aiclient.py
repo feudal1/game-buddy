@@ -31,6 +31,26 @@ _FORMAT_TAIL = (
 JA_VOICE_STYLE = str(_character_card(DEFAULT_CHARACTER)["voice_style"])
 
 
+def _monitor_start(**kwargs) -> int:
+    try:
+        import contextmon
+
+        return contextmon.start_capture(**kwargs)
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+def _monitor_finish(entry_id: int, **kwargs) -> None:
+    if not entry_id:
+        return
+    try:
+        import contextmon
+
+        contextmon.finish_capture(entry_id, **kwargs)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 class AIOnlineError(RuntimeError):
     """chat-proxy 不在线 / 请求失败。"""
 
@@ -200,21 +220,36 @@ class DirectGLM:
             raise AIOnlineError("GLM 回复为空")
         return reply
 
-    def chat(self, text: str, images: list[str] | None = None) -> str:
+    def chat(self, text: str, images: list[str] | None = None, origin: str = "") -> str:
         """一轮视觉对话；主端点 402/429（额度/限流）时才切 fallback_api 备用。"""
         content: list[dict] = [{"type": "text", "text": text}]
         for b64 in images or []:
             content.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}})
+        monitor_id = _monitor_start(
+            kind="direct_vision",
+            origin=origin,
+            system_parts=[],
+            history=[],
+            user_text=text,
+            images=images,
+            messages=[{"role": "user", "content": content}],
+            meta={"route": "DirectGLM", "primary_model": self.model,
+                  "fallback_model": self.fallback_model},
+        )
         self.last_model = self.model
         self._primary_quota_exhausted = False
         try:
-            return self._post(self.base_url, self.model, self._load_key(), content)
+            reply = self._post(self.base_url, self.model, self._load_key(), content)
+            _monitor_finish(monitor_id, reply=reply, model=self.last_model)
+            return reply
         except Exception as e:  # noqa: BLE001
             if not self.fallback_base_url or not self.fallback_model or not self.fallback_api_key \
                     or not self._is_quota_exhausted(e):
+                err = e if isinstance(e, AIOnlineError) else AIOnlineError(f"GLM 直连失败: {e}")
+                _monitor_finish(monitor_id, model=self.last_model, error=str(err))
                 if isinstance(e, AIOnlineError):
                     raise
-                raise AIOnlineError(f"GLM 直连失败: {e}") from e
+                raise err from e
             self.last_model = self.fallback_model
             self._primary_quota_exhausted = True
             if self.on_fallback:
@@ -223,10 +258,14 @@ class DirectGLM:
                 except Exception:
                     pass
             try:
-                return self._post(self.fallback_base_url, self.fallback_model,
-                                  self.fallback_api_key, content)
+                reply = self._post(self.fallback_base_url, self.fallback_model,
+                                   self.fallback_api_key, content)
+                _monitor_finish(monitor_id, reply=reply, model=self.last_model)
+                return reply
             except Exception as fallback_error:  # noqa: BLE001
-                raise AIOnlineError(f"主 GLM 不可用；备用 {self.fallback_model} 也失败: {fallback_error}") from fallback_error
+                err = AIOnlineError(f"主 GLM 不可用；备用 {self.fallback_model} 也失败: {fallback_error}")
+                _monitor_finish(monitor_id, model=self.last_model, error=str(err))
+                raise err from fallback_error
 
 
 class BuddyBrain:
@@ -251,64 +290,83 @@ class BuddyBrain:
             self.history.clear()
             self._epoch = time.monotonic()
 
-    def _system(self, state: dict | None) -> str:
-        base = (
-            f"{self.persona}\n"
+    def _system_parts(self, state: dict | None) -> list[dict]:
+        parts: list[dict] = []
+
+        def add(key: str, label: str, text: str) -> None:
+            if text:
+                parts.append({"key": key, "label": label, "text": text})
+
+        add("persona", "角色人设", f"{self.persona}\n")
+        add(
+            "format",
+            "双语输出格式",
             "输出双语行对：每段一组——「日：」开头写日语台词短句（供语音朗读），"
             "下一行「中：」开头写它的中文字幕翻译；一次回复可以写十几组，每组一两句口语。"
-            "日语是本体、中文只做翻译，意思严格一致。不要 markdown、不要括号注释。\n"
-        ) + self.voice_style
+            "日语是本体、中文只做翻译，意思严格一致。不要 markdown、不要括号注释。\n",
+        )
+        add("voice_style", "角色口风", self.voice_style)
         if state:
-            base += f"\n\n[实时战况] {state_summary_for(state)}"
+            add("game_state", "实时战况", f"\n\n[实时战况] {state_summary_for(state)}")
         try:
             from musicctl import now_playing_brief
             music = now_playing_brief()
         except Exception:  # noqa: BLE001
             music = ""
         if music:
-            base += f"\n[背景音乐] B站听歌房正在放《{music}》"
+            add("music", "背景音乐", f"\n[背景音乐] B站听歌房正在放《{music}》")
         try:
             extra = str(self.extra_context_provider() or "") if self.extra_context_provider else ""
         except Exception:  # noqa: BLE001
             extra = ""
         if extra:
-            base += f"\n[Devin/四足爬楼训练] {extra}"
+            add("devinwatch", "Devin/四足爬楼训练", f"\n[Devin/四足爬楼训练] {extra}")
         try:
             from topics import format_for_prompt
             topics_text = format_for_prompt()
         except Exception:  # noqa: BLE001
             topics_text = ""
         if topics_text:
-            base += f"\n[话题台账] {topics_text}"
-        base += (
+            add("topics", "话题台账内容", f"\n[话题台账] {topics_text}")
+        add(
+            "topic_rules",
+            "话题台账操作规则",
             "\n话题台账：用户交代过需要跟进的事（修问题、盯进度、等结果）记在台账里，"
             "换了上下文也不会忘。该开新话题就在回复里单独加一行「题：开 标题」；"
             "事情了结加「题：结 编号」；卡住要等人解决加「题：停 编号」并口头跟用户说清等什么；"
             "人回来能继续了加「题：续 编号」；要补进展加「题：记 编号 内容」。"
             "「题：」行不显示也不朗读，操作用台账里的编号。闲聊一次就完的事不用开；"
-            "台账里已有的事别重复开。了结/挂起/恢复时台词里自然提一句。"
+            "台账里已有的事别重复开。了结/挂起/恢复时台词里自然提一句。",
         )
-        base += (
+        add(
+            "music_rules",
+            "音乐控制规则",
             "\n音乐控制：用户让你切歌/换首歌/暂停/继续/停止音乐，或点名放某首歌时，"
             "回复最后单独加一行「歌：下一首/暂停/继续/停止/选一首/放《歌名或歌手》」真正执行；"
-            "「歌：」行不显示也不朗读。问现在放什么歌就看[背景音乐]回答，没有就是没在放。"
+            "「歌：」行不显示也不朗读。问现在放什么歌就看[背景音乐]回答，没有就是没在放。",
         )
-        base += (
+        add(
+            "devin_rules",
+            "Devin派遣规则",
             "\nDevin 派遣：用户让你盯/查/修代码仓库里的问题、看训练或开发进度、做开发监控类任务时，"
             "在回复末尾单独加 <devin>任务描述</devin> 真正派 Devin 后台去做，标签不显示也不朗读。"
             "任务描述必须自包含——Devin 看不到这段对话，要把用户原话、涉及的仓库名/路径、现象、"
             "目标都写清楚。派遣时你的台词里自然带一句「我让人去看看」之类的话。"
             "之后你会收到（Devin回报）消息，到时用口语向用户转述结果。"
             "用户明确点名让 Devin 改/查/做时必须派；闲聊、看图、音乐绝不派；"
-            "用户没提开发/监控需求绝不派；一次最多派一个。"
+            "用户没提开发/监控需求绝不派；一次最多派一个。",
         )
-        return base
+        return parts
+
+    def _system(self, state: dict | None) -> str:
+        return "".join(str(p.get("text") or "") for p in self._system_parts(state))
 
     def chat(
         self,
         user_text: str,
         state: dict | None = None,
         images: list[str] | None = None,
+        origin: str = "",
     ) -> str:
         """发一轮对话，返回回复文本；失败抛 AIOnlineError。
 
@@ -316,11 +374,12 @@ class BuddyBrain:
         通义 qwen-vl（OpenAI 兼容 content 数组）。
         """
         self._maybe_reset()
+        input_text = user_text or ("（截图）看看现在什么情况" if images else "")
         if images:
             user_msg: dict = {
                 "role": "user",
                 "content": [
-                    {"type": "text", "text": (user_text or "（截图）看看现在什么情况") + _FORMAT_TAIL},
+                    {"type": "text", "text": input_text + _FORMAT_TAIL},
                 ]
                 + [
                     {
@@ -331,13 +390,40 @@ class BuddyBrain:
                 ],
             }
         else:
-            user_msg = {"role": "user", "content": user_text + _FORMAT_TAIL}
+            user_msg = {"role": "user", "content": input_text + _FORMAT_TAIL}
+        system_parts = self._system_parts(state)
+        system_text = "".join(str(p.get("text") or "") for p in system_parts)
+        history_slice = self.history[-HISTORY_KEEP:]
         messages = (
-            [{"role": "system", "content": self._system(state)}]
-            + self.history[-HISTORY_KEEP:]
+            [{"role": "system", "content": system_text}]
+            + history_slice
             + [user_msg]
         )
-        reply = self._request(messages)
+        monitor_id = _monitor_start(
+            kind="buddy_chat",
+            origin=origin,
+            system_parts=system_parts,
+            history=history_slice,
+            user_text=input_text,
+            format_tail=_FORMAT_TAIL,
+            images=images,
+            messages=messages,
+            meta={
+                "route": "BuddyBrain/chat-proxy",
+                "provider": self.provider,
+                "state_game": str((state or {}).get("game") or ""),
+                "history_keep": HISTORY_KEEP,
+                "history_total": len(self.history),
+                "reset_minutes": round(self.reset_sec / 60, 2),
+                "reset_in_sec": max(0, round(self.reset_sec - (time.monotonic() - self._epoch))),
+            },
+        )
+        try:
+            reply = self._request(messages)
+        except Exception as e:  # noqa: BLE001
+            _monitor_finish(monitor_id, model=self.last_model_label, error=str(e))
+            raise
+        _monitor_finish(monitor_id, reply=reply, model=self.last_model_label)
         self.history.append(user_msg)
         self.history.append({"role": "assistant", "content": reply})
         return reply
@@ -377,25 +463,60 @@ class BuddyBrain:
             self.last_model_label = model
         return reply
 
-    def vision_once(self, text: str, images: list[str]) -> str:
+    def vision_once(self, text: str, images: list[str], origin: str = "") -> str:
         """一次性带图对话（不进 history）：直连 GLM 全挂时走 chat-proxy 供应商回退链兜底。"""
         content: list[dict] = [{"type": "text", "text": text}]
         content += [
             {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b}"}}
             for b in images
         ]
-        return self._request([{"role": "user", "content": content}])
+        messages = [{"role": "user", "content": content}]
+        monitor_id = _monitor_start(
+            kind="vision_once",
+            origin=origin,
+            system_parts=[],
+            history=[],
+            user_text=text,
+            images=images,
+            messages=messages,
+            meta={"route": "BuddyBrain/chat-proxy vision fallback", "provider": self.provider},
+        )
+        try:
+            reply = self._request(messages)
+        except Exception as e:  # noqa: BLE001
+            _monitor_finish(monitor_id, model=self.last_model_label, error=str(e))
+            raise
+        _monitor_finish(monitor_id, reply=reply, model=self.last_model_label)
+        return reply
 
     def inspect_game_text(self, image: str) -> str:
         """One-shot visual OCR for game subtitles/objectives; does not touch chat history."""
+        system_text = (
+            "你是游戏画面文字识别器。只提取清晰可见的对白字幕、任务目标和屏幕提示，"
+            "尽量保留原文；不要解释、续写或猜测。没有可读文字时只输出 NONE。最多输出 500 字。"
+        )
+        user_text = "识别这张 GTA5 游戏截图里的字幕和任务文字。"
         messages = [
-            {"role": "system", "content": (
-                "你是游戏画面文字识别器。只提取清晰可见的对白字幕、任务目标和屏幕提示，"
-                "尽量保留原文；不要解释、续写或猜测。没有可读文字时只输出 NONE。最多输出 500 字。"
-            )},
+            {"role": "system", "content": system_text},
             {"role": "user", "content": [
-                {"type": "text", "text": "识别这张 GTA5 游戏截图里的字幕和任务文字。"},
+                {"type": "text", "text": user_text},
                 {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{image}"}},
             ]},
         ]
-        return self._request(messages)
+        monitor_id = _monitor_start(
+            kind="ocr",
+            origin="GTA5剧情OCR",
+            system_parts=[{"key": "ocr", "label": "OCR 识别规则", "text": system_text}],
+            history=[],
+            user_text=user_text,
+            images=[image],
+            messages=messages,
+            meta={"route": "BuddyBrain/chat-proxy OCR", "provider": self.provider},
+        )
+        try:
+            reply = self._request(messages)
+        except Exception as e:  # noqa: BLE001
+            _monitor_finish(monitor_id, model=self.last_model_label, error=str(e))
+            raise
+        _monitor_finish(monitor_id, reply=reply, model=self.last_model_label)
+        return reply

@@ -1505,14 +1505,15 @@ class BuddyApp:
                              brain_note: str | None = None) -> None:
         images = ([img] if img else []) + list(extra_imgs or [])
         model_label = ""
+        origin = label or "自动巡视"
         try:
-            reply = self.glm.chat(text, images or None)
+            reply = self.glm.chat(text, images or None, origin=origin)
             model_label = self.glm.last_model
         except AIOnlineError as e:
             # GLM 直连（含 fallback_api 备用）不行 → chat-proxy 供应商回退链兜底
             #（服务端按序试 zcode→默认视觉→provider_config 各家，OpenRouter 免费模型动态识别且带图只挑视觉款）
             try:
-                reply = self.brain.vision_once(text, images)
+                reply = self.brain.vision_once(text, images, origin=origin + "/chat-proxy兜底")
                 model_label = self.brain.last_model_label
                 log(f"巡视改走 chat-proxy 回退链成功（GLM 直连失败: {str(e)[:120]}）")
             except AIOnlineError as e2:
@@ -1602,7 +1603,8 @@ class BuddyApp:
                     f"（Devin回报）你之前派给 Devin 的任务「{str(d.get('task') or '')[:80]}」{status}。"
                     f"Devin 的原话：{brief}\n"
                     "用一两组日/中口语向用户转达这个结果，别逐字念任务描述。",
-                    manual=False, requeue_on_fail=False, allow_devin=False)
+                    manual=False, requeue_on_fail=False, allow_devin=False,
+                    origin="Devin回报转述")
 
             # zcode/swe 是 legacy 直连模式：热键唤起绕过陪玩 AI 直接进 CLI。
             # 默认 buddy supervisor 模式不走这里——用户对话先由陪玩 AI 持有，
@@ -1627,9 +1629,11 @@ class BuddyApp:
             # 优先级：截图问话 > 文字主动 > 自动巡视 > 战况事件 > 连麦续说
             for p in snips:
                 self._call(p["text"] or "（截图）", manual=True,
-                           images=[p["img"]], requeue_on_fail=False)
+                           images=[p["img"]], requeue_on_fail=False,
+                           origin="截图问话")
             for text in manuals:
-                self._call(f"（用户说）{text}", manual=True, requeue_on_fail=False)
+                self._call(f"（用户说）{text}", manual=True, requeue_on_fail=False,
+                           origin="手动文字")
             for p in autochats:
                 self._autochat_call(p["text"], p.get("img", ""), p.get("label", ""),
                                     p.get("extra_imgs"), p.get("adaptive", False),
@@ -1644,12 +1648,13 @@ class BuddyApp:
                 events, self.pending_events = self.pending_events, []
                 self.last_auto = now
                 self._call("（战况）" + "；".join(events), manual=False,
-                           requeue_on_fail=True)
+                           requeue_on_fail=True, origin="战况事件")
             elif voice_done and self._ai_buddy and loop_mode == "always" \
                     and self._game_online() and self._screen_awake \
                     and now - self.last_loop >= loop_gap:
                 self.last_loop = now
-                self._call(self._loop_prompt(), manual=False, requeue_on_fail=False)
+                self._call(self._loop_prompt(), manual=False, requeue_on_fail=False,
+                           origin="连麦续说")
 
     def _zcode_call(self, text: str, images: list[str] | None = None) -> None:
         """唤起 → 全新 ZCode 会话（cwd=E:/code），回复上字幕；不朗读。
@@ -1668,7 +1673,8 @@ class BuddyApp:
                 log(f"ZCode 额度熔断中（剩 {int(remain)}s），直接走陪玩AI")
                 self.ui.put(("notice", "（ZCode 额度未恢复，陪玩AI顶上）"))
                 self._call(f"（用户说）{text}", manual=True,
-                           images=images, requeue_on_fail=False)
+                           images=images, requeue_on_fail=False,
+                           origin="手动文字")
                 return
             self.ui.put(("notice", "（ZCode 处理中…）"))
             prompt = text or "（截图）看看这是什么情况"
@@ -1700,7 +1706,8 @@ class BuddyApp:
             log(f"ZCode 失败，回退 chat-proxy 陪玩AI: {e}")
             self.ui.put(("notice", "（ZCode 不可用，陪玩AI顶上）"))
             self._call(f"（用户说）{text}", manual=True,
-                       images=images, requeue_on_fail=False)
+                       images=images, requeue_on_fail=False,
+                       origin="手动文字")
             return
         log(f"ZCode 回复全文:\n{reply}")
         self._last_model = "ZCode"
@@ -1724,7 +1731,8 @@ class BuddyApp:
             if remain > 0:
                 log(f"SWE 熔断中（剩 {int(remain)}s），直接走陪玩AI")
                 self.ui.put(("notice", "（SWE 不可用，陪玩AI顶上）"))
-                self._call(f"（用户说）{text}", manual=True, requeue_on_fail=False)
+                self._call(f"（用户说）{text}", manual=True, requeue_on_fail=False,
+                           origin="手动文字")
                 return
             self.ui.put(("notice", "（SWE 处理中…）"))
             prompt = text or "看看当前情况"
@@ -1753,7 +1761,8 @@ class BuddyApp:
         except Exception as e:  # noqa: BLE001
             log(f"SWE 失败，回退 chat-proxy 陪玩AI: {e}")
             self.ui.put(("notice", "（SWE 不可用，陪玩AI顶上）"))
-            self._call(f"（用户说）{text}", manual=True, requeue_on_fail=False)
+            self._call(f"（用户说）{text}", manual=True, requeue_on_fail=False,
+                           origin="手动文字")
             return
         log(f"SWE 回复全文:\n{reply}")
         self._last_model = "SWE"
@@ -1786,10 +1795,10 @@ class BuddyApp:
 
     def _call(self, text: str, manual: bool,
               images: list[str] | None = None, requeue_on_fail: bool = False,
-              allow_devin: bool = True) -> None:
+              allow_devin: bool = True, origin: str = "") -> None:
         try:
             self._ai_busy += 1
-            reply = self.brain.chat(text, self._snapshot(), images=images)
+            reply = self.brain.chat(text, self._snapshot(), images=images, origin=origin)
         except AIOnlineError as e:
             log(f"AI 离线: {e}")
             if not self.ai_offline_shown:

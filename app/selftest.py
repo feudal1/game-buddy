@@ -664,6 +664,26 @@ def main() -> None:
         autoshots.set_devin_provider(None)
         assert json.loads(_ureq.urlopen(
             f"http://127.0.0.1:{port2}/api/devin-progress", timeout=10).read()) == {"enabled": False}
+
+        # /context + /api/context-monitor：上下文构成监控页与摘要/详情接口
+        import contextmon
+
+        mon_entries = contextmon.entries(20)
+        assert any(e.get("kind") == "buddy_chat" for e in mon_entries), "BuddyBrain 调用应被监控记录"
+        ctx_page = _ureq.urlopen(f"http://127.0.0.1:{port2}/context", timeout=10).read()
+        assert "AI陪玩上下文监控".encode() in ctx_page
+        mon_api = json.loads(_ureq.urlopen(
+            f"http://127.0.0.1:{port2}/api/context-monitor?limit=20", timeout=10).read())
+        assert mon_api["stats"]["count"] >= 1 and mon_api["entries"], mon_api
+        first = next(e for e in mon_api["entries"] if e.get("kind") == "buddy_chat")
+        assert "messages" not in first["composition"], "摘要接口不应带完整原始消息"
+        detail = json.loads(_ureq.urlopen(
+            f"http://127.0.0.1:{port2}/api/context-monitor/{first['id']}", timeout=10).read())
+        assert detail["composition"]["messages"], "详情接口应带脱敏原始消息"
+        assert detail["composition"]["total_chars"] >= detail["composition"]["system_chars"]
+        assert "data:image/jpeg;base64" not in json.dumps(detail, ensure_ascii=False), "图片 base64 不应进监控"
+        labels = [p["label"] for p in detail["composition"]["system_parts"]]
+        assert any("人设" in x or "格式" in x or "口风" in x for x in labels), labels
         srv2.shutdown()
 
         # 3.14) 闲时看一眼：假舵机板（/snap /move）+ 半路断连重试 + busy/掉线错误路径
@@ -855,10 +875,11 @@ def main() -> None:
                 self.calls = 0
                 self.last_model_label = "fake-model"
 
-            def chat(self, t, images=None):
+            def chat(self, t, images=None, origin=""):
                 self.calls += 1
                 self.last_text = t
                 self.last_images = images
+                self.last_origin = origin
                 return "收到啦，跟着你\n日：ついていく\n动：[{\"action\":\"follow\"}]\n等：600"
 
         class _FakeBuddy:
