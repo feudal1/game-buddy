@@ -471,7 +471,8 @@ class BuddyApp:
 
                 self.devin_watch = DevinWatchdog(
                     dw_cfg, self.cfg.get("swe") or {},
-                    emit=self._emit_devinwatch, log=log)
+                    emit=self._emit_devinwatch, log=log,
+                    app_cfg=self.cfg)
                 set_devin_provider(self._devinwatch_snapshot)  # 8797 /api/devin-progress
                 self.brain.extra_context_provider = self._devinwatch_brain_context
                 threading.Thread(target=self.devin_watch.loop, daemon=True,

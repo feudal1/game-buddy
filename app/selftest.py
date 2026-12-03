@@ -1187,6 +1187,67 @@ def main() -> None:
         assert start_mock.called, "Devin 失败时应本地 fallback 启动训练"
         assert any(e[0] == "fallback_started" for e in fallback_events), fallback_events
 
+        # 进展指标 + 卡住检测 + round 静默 + 话题台账联动（临时 topics.STORE）
+        import topics as _tp
+
+        rows = [{"round": n, "climb": (0.5 if n <= 100 else 0.5), "score": 0.0, "mtime": 1.0}
+                for n in range(1, 131)]
+        rows[99]["climb"] = 0.8  # r100 是最后一次创新高
+        pm = devinwatch.progress_metrics({"rows": rows})
+        assert pm["latest_round"] == 130 and pm["rounds_since_best"] == 30, pm
+        assert pm["best_climb"] == 0.8
+
+        old_store = _tp.STORE
+        _tp.STORE = root / "topics-test.json"
+        try:
+            running_training = {
+                "state": "running", "primary": "realquad", "processes": [{"pid": 1}],
+                "profiles": {"realquad": {
+                    "latest": {"round": 130, "climb": 0.8}, "target_climb": 1.32,
+                    "rows": rows, "best_climb": 0.8}},
+            }
+            stuck_events = []
+            cfg2 = {"speak_events": True, "stuck_rounds": 25, "review_interval_sec": 99999}
+            with patch.object(devinwatch, "collect_training_status", return_value=running_training), \
+                 patch.object(devinwatch, "read_devin_sessions", return_value=devin_empty):
+                watch4 = devinwatch.DevinWatchdog(
+                    cfg2, {}, emit=lambda k, zh, ja: stuck_events.append((k, zh)),
+                    log=lambda _m: None, repo=repo,
+                    state_path=root / "watch-state4.json",
+                    status_path=root / "watch-status4.json")
+                watch4.poll_once()
+            kinds = [k for k, _ in stuck_events]
+            assert "stuck" in kinds, stuck_events  # 30 轮没创新高 → 卡住挂起
+            assert "round" not in kinds, kinds      # round 事件默认静默不播报
+            tt = [t for t in _tp.list_topics() if "爬楼" in t["title"]]
+            assert tt and tt[0]["status"] == "paused", tt
+            assert any("创新高" in n for n in tt[0]["notes"]), tt[0]["notes"]
+
+            # 恢复创新高 → 自动解除挂起
+            rows2 = rows + [{"round": 131, "climb": 0.95, "score": 0.0, "mtime": 2.0}]
+            running_training["profiles"]["realquad"]["rows"] = rows2
+            running_training["profiles"]["realquad"]["latest"] = {"round": 131, "climb": 0.95}
+            stuck_events.clear()
+            with patch.object(devinwatch, "collect_training_status", return_value=running_training), \
+                 patch.object(devinwatch, "read_devin_sessions", return_value=devin_empty):
+                watch4.poll_once()
+            assert "unstuck" in [k for k, _ in stuck_events], stuck_events
+            assert _tp.list_topics()[0]["status"] == "active"
+
+            # 复盘：interval=0 必触发；画面模型 mock 掉，台账要写进复盘备注
+            with patch.object(devinwatch, "collect_training_status", return_value=running_training), \
+                 patch.object(devinwatch, "read_devin_sessions", return_value=devin_empty), \
+                 patch.object(devinwatch, "extract_latest_frame_b64", return_value=""), \
+                 patch.object(devinwatch.DevinWatchdog, "_glm_client", return_value=None):
+                watch4.cfg["review_interval_sec"] = 0
+                watch4._last_review_at = 0
+                notes_before = len(_tp.list_topics()[0]["notes"])
+                watch4.poll_once()
+                notes_after = _tp.list_topics()[0]["notes"]
+                assert len(notes_after) > notes_before and "第 131 轮" in notes_after[-1], notes_after
+        finally:
+            _tp.STORE = old_store
+
     # MCP：Devin/陪玩会话能发现训练状态与控制工具（这里只验证注册，不触发 start）
     import gb_mcp_server
 

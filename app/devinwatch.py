@@ -287,7 +287,78 @@ def scan_profile(repo: Path, key: str) -> dict:
         "train_log_mtime": train_log.stat().st_mtime if train_log and train_log.is_file() else 0.0,
         "train_tail": _tail_lines(train_log) if train_log else [],
         "last_activity": max(mtimes or [0.0]),
+        "rows": rows,
     }
+
+
+def extract_latest_frame_b64(repo: Path | str = DEFAULT_REPO, key: str = PRIMARY_PROFILE) -> str:
+    """最新一轮训练 mp4 的中间帧 → jpeg base64（给视觉模型看进展用）；失败返回 ''。"""
+    try:
+        import base64
+
+        import cv2
+    except Exception:  # noqa: BLE001
+        return ""
+    runs = Path(repo) / "sim" / "runs"
+    prefix = {"realquad": "quadreal", "quad4": "quad4"}.get(key, "quadreal")
+    best_path = None
+    best_round = -1
+    for suffix in ("-reach.mp4", ".mp4"):
+        try:
+            for f in runs.glob(f"{prefix}-r*{suffix}"):
+                if suffix == ".mp4" and "-reach" in f.name:
+                    continue
+                m = re.search(rf"{prefix}-r(\d+)", f.name)
+                if m and int(m.group(1)) > best_round:
+                    best_round = int(m.group(1))
+                    best_path = f
+        except OSError:
+            pass
+        if best_path is not None:
+            break
+    if best_path is None:
+        return ""
+    try:
+        cap = cv2.VideoCapture(str(best_path))
+        if not cap.isOpened():
+            return ""
+        total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+        if total > 4:
+            cap.set(cv2.CAP_PROP_POS_FRAMES, total // 2)
+        ok, frame = cap.read()
+        cap.release()
+        if not ok or frame is None:
+            return ""
+        ok, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 70])
+        if not ok:
+            return ""
+        return base64.b64encode(buf.tobytes()).decode("ascii")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def progress_metrics(primary: dict) -> dict:
+    """从 rows 算进展：距上次创新高过了多少轮、近 10 轮提升多少。"""
+    rows = sorted((r for r in primary.get("rows") or [] if isinstance(r.get("round"), int)),
+                  key=lambda r: r["round"])
+    if not rows:
+        return {"rounds_since_best": 0, "best_climb": 0.0, "latest_round": -1,
+                "improve_last10": 0.0, "round_count": 0}
+    best = 0.0
+    best_round = rows[0]["round"]
+    for r in rows:
+        if float(r.get("climb") or 0.0) > best:
+            best = float(r.get("climb") or 0.0)
+            best_round = r["round"]
+    latest_round = rows[-1]["round"]
+    last10 = rows[-10:]
+    before = rows[:-10]
+    improve_last10 = max(float(r.get("climb") or 0.0) for r in last10) - \
+        (max((float(r.get("climb") or 0.0) for r in before), default=0.0))
+    return {"rounds_since_best": max(0, latest_round - best_round),
+            "best_climb": best, "latest_round": latest_round,
+            "improve_last10": max(0.0, improve_last10),
+            "round_count": len(rows)}
 
 
 def collect_training_status(repo: Path | str = DEFAULT_REPO,
@@ -632,7 +703,8 @@ class DevinWatchdog:
                  log: Callable[[str], None] | None = None,
                  repo: Path | str = DEFAULT_REPO,
                  state_path: Path = STATE_PATH,
-                 status_path: Path = STATUS_PATH):
+                 status_path: Path = STATUS_PATH,
+                 app_cfg: dict | None = None):
         self.cfg = cfg or {}
         self.swe_cfg = swe_cfg or {}
         self.emit = emit or (lambda kind, zh, ja: None)
@@ -647,6 +719,11 @@ class DevinWatchdog:
         self._snapshot: dict = {"enabled": True, "state": "starting"}
         self._stopped_since: float | None = None
         self._launching = False
+        # app_cfg 用来取 glm_api/fallback_api 做周期性「看画面复盘」；没有就只按数据复盘
+        self.app_cfg = app_cfg or {}
+        self._glm = None
+        self._last_review_at = 0.0
+        self._stuck = False
 
     def snapshot(self) -> dict:
         with self._lock:
@@ -691,11 +768,142 @@ class DevinWatchdog:
 
     def _event(self, kind: str, zh: str, ja: str) -> None:
         self.log(f"爬楼看守[{kind}]: {zh}")
+        silent = self.cfg.get("silent_kinds", ["round"])
+        if kind in silent:
+            return
         if self.cfg.get("speak_events", True):
             try:
                 self.emit(kind, zh, ja)
             except Exception as e:  # noqa: BLE001
                 self.log(f"爬楼看守播报失败: {e}")
+
+    # ---- 话题台账：爬楼训练也是一个话题，看守自动维护（进行中/挂起/了结） ----
+
+    def _stair_topic(self, create: bool = True) -> dict | None:
+        try:
+            import topics
+
+            for t in topics.list_topics():
+                if "爬楼" in str(t.get("title") or ""):
+                    return t
+            if create:
+                return topics.open_topic("四足爬楼梯训练", "看守自动建立：跟踪实物四足爬楼进展")
+        except Exception:  # noqa: BLE001
+            return None
+        return None
+
+    def _topic_note(self, note: str) -> None:
+        try:
+            import topics
+
+            t = self._stair_topic()
+            if t:
+                topics.add_note(str(t["id"]), note)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _topic_status(self, status: str, note: str = "") -> None:
+        try:
+            import topics
+
+            t = self._stair_topic()
+            if t and t.get("status") != status:
+                topics.set_status(str(t["id"]), status, note)
+            elif t and note:
+                topics.add_note(str(t["id"]), note)
+        except Exception:  # noqa: BLE001
+            pass
+
+    # ---- 周期性复盘：看数据 + 抽帧给视觉模型看一眼，判断有进展还是卡住 ----
+
+    def _glm_client(self):
+        if self._glm is not None:
+            return self._glm
+        try:
+            from aiclient import DirectGLM
+
+            glm_cfg = self.app_cfg.get("glm_api") or {}
+            fb = self.app_cfg.get("fallback_api") or {}
+            self._glm = DirectGLM(
+                base_url=glm_cfg.get("base_url", "https://open.bigmodel.cn/api/paas/v4"),
+                model=glm_cfg.get("model", "glm-5.3-flash"),
+                key_file=glm_cfg.get("key_file", "E:/code/ts-assistant/.local/zcode-config.json"),
+                fallback_base_url=fb.get("base_url", ""),
+                fallback_model=fb.get("model", ""),
+                fallback_api_key=fb.get("api_key", ""),
+            )
+        except Exception as e:  # noqa: BLE001
+            self.log(f"复盘视觉模型不可用: {e}")
+            self._glm = False
+        return self._glm or None
+
+    def _maybe_review(self, training: dict) -> None:
+        """每隔 review_interval_sec（默认 30 分钟）复盘一次：数据指标 + 最新一轮画面。
+
+        结果写进话题台账（静默），并播报一条简短进展；卡住/恢复另有专门事件。
+        """
+        if str(training.get("state")) != "running":
+            return
+        interval = float(self.cfg.get("review_interval_sec", 1800) or 1800)
+        now = time.time()
+        if now - self._last_review_at < interval:
+            return
+        self._last_review_at = now
+        primary = training["profiles"][training["primary"]]
+        latest = primary.get("latest") or {}
+        rnd = latest.get("round")
+        target = float(primary.get("target_climb") or 0.0)
+        m = progress_metrics(primary)
+        best = float(m.get("best_climb") or 0.0)
+        data_text = (
+            f"第 {rnd} 轮，历史最好 {best:.2f}/{target:.2f} 米，"
+            f"近 10 轮提升 {m['improve_last10']:.2f} 米，{m['rounds_since_best']} 轮没创新高"
+        )
+        # 抽一帧给视觉模型看姿态（失败不阻塞，纯数据复盘照出）
+        comment = ""
+        frame = extract_latest_frame_b64(self.repo, training["primary"])
+        glm = self._glm_client() if frame else None
+        if frame and glm:
+            try:
+                comment = glm.chat(
+                    "这是四足机器人爬楼梯训练最新一轮的视频画面。"
+                    "用一句中文判断：机器人爬楼的姿态看起来正常/有进展，还是异常（摔倒、卡墙、原地打转）？"
+                    "只答判断，别展开。", images=[frame])
+                comment = re.sub(r"\s+", " ", (comment or "")).strip()[:120]
+            except Exception as e:  # noqa: BLE001
+                self.log(f"复盘看画面失败: {e}")
+        note = data_text + (f"；画面判断：{comment}" if comment else "")
+        self._topic_note(note)
+        zh = f"爬楼训练复盘：{data_text}" + (f"。画面上看：{comment}" if comment else "")
+        ja = f"階段訓練の復盤です。第{rnd}ラウンド、最高記録は{best:.2f}メートルです。"
+        self._event("review", zh, ja)
+
+    def _stuck_check(self, training: dict) -> None:
+        """训练在跑但长期没创新高 = 卡住 → 话题挂起等人来看；恢复创新高自动解除。"""
+        if str(training.get("state")) != "running":
+            if self._stuck:
+                self._stuck = False
+            return
+        primary = training["profiles"][training["primary"]]
+        m = progress_metrics(primary)
+        threshold = int(self.cfg.get("stuck_rounds", 25) or 25)
+        stuck = m["rounds_since_best"] >= threshold
+        if stuck and not self._stuck:
+            self._stuck = True
+            self._topic_status("paused",
+                               f"卡住：{m['rounds_since_best']} 轮没创新高（最好 {m['best_climb']:.2f} 米），等人来看")
+            self._event(
+                "stuck",
+                f"爬楼训练还在跑，但已经 {m['rounds_since_best']} 轮没创新高了，"
+                f"最好停在 {m['best_climb']:.2f} 米。我先把这话题挂起，等先生看看要不要改策略。",
+                "階段訓練は動いていますが、記録が伸びていません。いったん保留にしておきます。")
+        elif not stuck and self._stuck:
+            self._stuck = False
+            self._topic_status("active", f"恢复进展：最好 {m['best_climb']:.2f} 米")
+            self._event(
+                "unstuck",
+                f"爬楼训练又有进展了，最好爬升到 {m['best_climb']:.2f} 米，话题恢复跟进。",
+                "階段訓練の記録が更新されました。引き続き見守ります。")
 
     def _launches_today(self) -> list[float]:
         cutoff = time.time() - 86400
@@ -716,6 +924,8 @@ class DevinWatchdog:
         active = active_training_sessions(devin)
         self._set_snapshot(training, devin, active)
         self._status_events(training)
+        self._stuck_check(training)
+        self._maybe_review(training)
         self._maybe_launch(training, active)
         return self.snapshot()
 
@@ -738,6 +948,14 @@ class DevinWatchdog:
             elif state in ("stopped", "never_started") and last_state == "running":
                 self._event("stopped", "四足爬楼训练停了，我先盯着，确认不是换轮空档就叫 Devin 去接上。",
                             "階段訓練が止まりました。少し確認してからデビンに引き継ぎます。")
+        if state == "complete":
+            self._topic_status("done", f"达标了结：最好 {climb:.2f}/{target:.2f} 米")
+        elif state == "running":
+            t = self._stair_topic()
+            if t and t.get("status") == "done":
+                pass  # 已了结的不再复活（新一轮研究由人/AI重开）
+            elif not self._stuck:
+                self._topic_status("active")
         if isinstance(rnd, int) and rnd >= 0 and last_round is not None and rnd > int(last_round):
             self._event("round", f"爬楼训练进到第 {rnd} 轮，目前最好爬升 {climb:.2f} 米。",
                         f"階段訓練は第{rnd}ラウンドに進みました。")
@@ -864,6 +1082,7 @@ def standalone_main() -> int:
         cfg.get("swe", {}),
         emit=push_say_to_game_buddy,
         log=log,
+        app_cfg=cfg,
     )
     try:
         watch.loop()
