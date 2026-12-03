@@ -273,6 +273,21 @@ class BuddyBrain:
             extra = ""
         if extra:
             base += f"\n[Devin/四足爬楼训练] {extra}"
+        try:
+            from topics import format_for_prompt
+            topics_text = format_for_prompt()
+        except Exception:  # noqa: BLE001
+            topics_text = ""
+        if topics_text:
+            base += f"\n[话题台账] {topics_text}"
+        base += (
+            "\n话题台账：用户交代过需要跟进的事（修问题、盯进度、等结果）记在台账里，"
+            "换了上下文也不会忘。该开新话题就在回复里单独加一行「题：开 标题」；"
+            "事情了结加「题：结 编号」；卡住要等人解决加「题：停 编号」并口头跟用户说清等什么；"
+            "人回来能继续了加「题：续 编号」；要补进展加「题：记 编号 内容」。"
+            "「题：」行不显示也不朗读，操作用台账里的编号。闲聊一次就完的事不用开；"
+            "台账里已有的事别重复开。了结/挂起/恢复时台词里自然提一句。"
+        )
         base += (
             "\n音乐控制：用户让你切歌/换首歌/暂停/继续/停止音乐，或点名放某首歌时，"
             "回复最后单独加一行「歌：下一首/暂停/继续/停止/选一首/放《歌名或歌手》」真正执行；"

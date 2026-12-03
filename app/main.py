@@ -34,6 +34,7 @@ from aiclient import (AIOnlineError, BuddyBrain, DirectGLM, JA_VOICE_STYLE,
                       state_summary_for)
 from cadence import ACTIVITY_BANDS, AdaptiveCadence
 from devintasks import extract_devin_tasks, launch_devin_task
+from topics import extract_topic_cmds
 from musicctl import extract_music_cmd, run_music_action
 from tts import Speaker
 from watcher import Watcher
@@ -1810,6 +1811,11 @@ class BuddyApp:
             reply, devin_tasks = extract_devin_tasks(reply)
             for dt in devin_tasks:
                 self._dispatch_devin(dt)
+        # 话题台账「题：」行永远抽（devin 回报链也要能结话题）；不显示不朗读
+        reply, topic_notes = extract_topic_cmds(reply)
+        for tn in topic_notes:
+            log(f"话题台账: {tn}")
+            self.ui.put(("chat_note", tn))
         self._emit_segments(split_reply_segments(reply),
                             model_label=self.brain.last_model_label or "")
 

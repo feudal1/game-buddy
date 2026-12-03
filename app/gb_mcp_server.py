@@ -163,6 +163,14 @@ def tool_devin_progress(args: dict) -> list[dict]:
     devin = devinwatch.read_devin_sessions(limit=n)
     training = devinwatch.collect_training_status()
     text = devinwatch.format_training_status(training) + "\n\n" + devinwatch.format_devin_sessions(devin)
+    try:
+        import topics
+
+        topics_text = topics.format_for_prompt()
+    except Exception:  # noqa: BLE001
+        topics_text = ""
+    if topics_text:
+        text += "\n\n陪玩 AI 话题台账（用户在跟进的事）：" + topics_text
     return [{"type": "text", "text": text}]
 
 

@@ -20,6 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from aiclient import AIOnlineError, split_reply_segments
 from devintasks import extract_devin_tasks
 from musicctl import extract_music_cmd, run_music_action
+from topics import extract_topic_cmds
 
 AUTO_TICK_SEC = 180      # 无事件时多久自主说一句（2026-11-04 由 45s 调大：说话太频繁）
 DAMAGE_COOLDOWN_SEC = 8  # 受伤类事件的限频
@@ -467,6 +468,10 @@ def _handle_state_locked(buddy, state: dict) -> dict:
             buddy._dispatch_devin(_dt)
         except Exception as _e:  # noqa: BLE001
             _log(f"aiped 派遣 Devin 失败: {_e}")
+    reply, topic_notes = extract_topic_cmds(reply)
+    for _tn in topic_notes:
+        _log(f"话题台账: {_tn}")
+        buddy.ui.put(("chat_note", _tn))
     if time.monotonic() - _last_user_at <= 900:
         wait = min(wait, 300)
     with _lock:

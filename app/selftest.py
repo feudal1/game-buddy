@@ -1013,6 +1013,36 @@ def main() -> None:
     bad_ok, bad_err = devintasks.launch_devin_task("", lambda *a: None, log=lambda _m: None)
     assert not bad_ok and bad_err
 
+    # topics：话题台账开/停/续/结/记 + 「题：」行抽取（临时 STORE，不碰真台账）
+    import topics as _topics
+
+    with TemporaryDirectory() as tdt:
+        old_store = _topics.STORE
+        _topics.STORE = Path(tdt) / "topics.json"
+        try:
+            t = _topics.open_topic("调查走路朝向问题")
+            assert t["id"] == 1 and t["status"] == "active", t
+            assert "调查走路朝向" in _topics.format_for_prompt()
+            # 重复开同题不新增
+            assert _topics.open_topic("调查走路朝向问题")["id"] == 1
+            clean, res = _topics.extract_topic_cmds(
+                "日：少し待ってください。\n中：请稍等。\n题：停 1\n题：记 1 等用户确认复现步骤")
+            assert "题：" not in clean and "请稍等" in clean, clean
+            assert any("挂起" in r for r in res), res
+            assert any("已记" in r for r in res), res
+            cur = _topics.list_topics()[0]
+            assert cur["status"] == "paused" and cur["notes"][-1].startswith("等用户"), cur
+            # 暂停话题仍留在台账里（等人解决），了结后才消失
+            assert "挂起" in _topics.format_for_prompt()
+            clean2, res2 = _topics.extract_topic_cmds("日：はい\n中：好的\n题：续 1\n题：结 1")
+            assert any("进行中" in r for r in res2) and any("已了结" in r for r in res2), res2
+            assert not _topics.list_topics() and not _topics.format_for_prompt()
+            # 无题行的回复原样保留
+            c3, r3 = _topics.extract_topic_cmds("日：はい。\n中：好的。")
+            assert not r3 and "好的" in c3
+        finally:
+            _topics.STORE = old_store
+
     # devinwatch：训练结果扫描、进程归类、状态文案（不真启动训练、不读真实 sessions.db）
     import sqlite3
 
