@@ -12,4 +12,7 @@ app/diag.out
 plugin/_build/
 app/autoshots/
 app/chat_history.jsonl
+app/devinwatch_state.json
+app/devinwatch_status.json
+app/devinwatch.log
 overlay/GameBuddyOverlay.exe

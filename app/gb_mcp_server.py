@@ -8,6 +8,8 @@ MHW 是内存直读没有状态文件，这里看不到（返回说明）。
   game_state   当前在线游戏的战况摘要 + 原始 JSON
   recent_shots 最近 N 条自动巡视记录（时间/台词/战况）
   latest_shot  最新一张巡视截图（MCP image 内容）+ 台词
+  devin_progress 本机 Devin 会话进度 + 四足爬楼训练摘要
+  quadruped_training(_control) 查/后台启动四足爬楼梯训练
 
 协议：MCP stdio（换行分隔 JSON-RPC 2.0），手写实现零第三方依赖。
 """
@@ -23,6 +25,12 @@ APP_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(APP_DIR))
 
 SERVER_INFO = {"name": "gamebuddy", "version": "1.0.0"}
+
+# MCP stdio 按 UTF-8 走；Windows Python 默认 cp936 会让 Devin 端按 UTF-8 读时炸解码。
+if hasattr(sys.stdin, "reconfigure"):
+    sys.stdin.reconfigure(encoding="utf-8", errors="replace")
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 
 def _cfg() -> dict:
@@ -148,6 +156,34 @@ def tool_music_cmd(args: dict) -> list[dict]:
              "text": f"{label}{extra}（已下发，听歌房页约 1.5 秒内执行；pick/play 要等 AI 选歌/解析，十几秒才出声）"}]
 
 
+def tool_devin_progress(args: dict) -> list[dict]:
+    import devinwatch
+
+    n = max(1, min(int(args.get("n") or 8), 20))
+    devin = devinwatch.read_devin_sessions(limit=n)
+    training = devinwatch.collect_training_status()
+    text = devinwatch.format_training_status(training) + "\n\n" + devinwatch.format_devin_sessions(devin)
+    return [{"type": "text", "text": text}]
+
+
+def tool_quadruped_training(_: dict) -> list[dict]:
+    import devinwatch
+
+    status = devinwatch.collect_training_status()
+    return [{"type": "text", "text": devinwatch.format_training_status(status)}]
+
+
+def tool_quadruped_training_control(args: dict) -> list[dict]:
+    import devinwatch
+
+    action = str(args.get("action") or "status")
+    result = devinwatch.training_control(action)
+    lines = [str(result.get("message") or result.get("error") or "")]
+    if result.get("error"):
+        lines.append("错误：" + str(result["error"]))
+    return [{"type": "text", "text": "\n".join(x for x in lines if x)}]
+
+
 def tool_latest_shot(_: dict) -> list[dict]:
     hist = _read_json(APP_DIR / "autoshots" / "history.json") or []
     if not hist:
@@ -185,6 +221,25 @@ TOOLS = [
         "inputSchema": {"type": "object", "properties": {}, "required": []},
     },
     {
+        "name": "devin_progress",
+        "description": "查本机 Devin CLI 最近会话进度（工作中/等待/中断/结束）以及四足爬楼梯训练摘要；token 与私密全文不返回",
+        "inputSchema": {"type": "object",
+                        "properties": {"n": {"type": "integer", "description": "最近会话条数，默认 8"}},
+                        "required": []},
+    },
+    {
+        "name": "quadruped_training",
+        "description": "查 E:/code/quadruped-stairs 四足机器人爬楼梯训练：进程、最新轮次、最好爬升、最后日志",
+        "inputSchema": {"type": "object", "properties": {}, "required": []},
+    },
+    {
+        "name": "quadruped_training_control",
+        "description": "控制四足爬楼梯训练：status=查状态，start=确认没在跑时后台启动实物四足 autopilot（不支持停止）",
+        "inputSchema": {"type": "object",
+                        "properties": {"action": {"type": "string", "enum": ["status", "start"]}},
+                        "required": ["action"]},
+    },
+    {
         "name": "music_state",
         "description": "查 B 站听歌房现在在放什么歌（歌名/UP主/时长/点歌来源）；没在放或 chat-proxy 没起会说明",
         "inputSchema": {"type": "object", "properties": {}, "required": []},
@@ -212,6 +267,12 @@ def _dispatch(name: str, args: dict) -> list[dict]:
         return tool_recent_shots(args)
     if name == "latest_shot":
         return tool_latest_shot(args)
+    if name == "devin_progress":
+        return tool_devin_progress(args)
+    if name == "quadruped_training":
+        return tool_quadruped_training(args)
+    if name == "quadruped_training_control":
+        return tool_quadruped_training_control(args)
     if name == "music_state":
         return tool_music_state(args)
     if name == "music_cmd":
@@ -253,6 +314,8 @@ def main() -> None:
 
 
 def _send(obj: dict) -> None:
+    # MCP/JSON-RPC 2.0 响应必须带 jsonrpc 字段；此前裸 object 会被严格客户端拒收。
+    obj = {"jsonrpc": "2.0", **obj}
     sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\n")
     sys.stdout.flush()
 

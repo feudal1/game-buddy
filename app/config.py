@@ -27,6 +27,20 @@ DEFAULTS: dict[str, Any] = {
         "model": "swe",
         "timeout_sec": 600,
     },
+    # Devin/四足爬楼看守（app/devinwatch.py）：低频读 Devin sessions.db +
+    # quadruped-stairs 训练日志/进程；停了先等 stop_grace_sec 排除换轮空档，
+    # 再呼叫一次 Devin(SWE) 去检查并后台续训，Devin 失败时本地直接续跑兜底。
+    # 冷却/每日上限防止烧额度；ts-assistant 也会常驻拉起独立看守进程。
+    "devin_watch": {
+        "enabled": True,
+        "auto_restart": True,
+        "poll_sec": 60,
+        "stop_grace_sec": 180,
+        "launch_cooldown_sec": 3600,
+        "max_launches_per_day": 3,
+        "speak_events": True,
+        "permission_mode": "smart",
+    },
     # ts-assistant chat-proxy（ai_mode=proxy 时用）
     "chat_url": "http://127.0.0.1:8787/api/chat",
     # 模型路由：free = 免费模型优先（chat-proxy 把 :free 上游排最前，免费全挂才走付费兜底，

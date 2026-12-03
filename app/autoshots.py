@@ -23,6 +23,7 @@ CHAT_LOG = Path(__file__).with_name("chat_history.jsonl")
 KEEP = 500  # 页面/图像与GLM标签共用保留上限；训练集目标 200 有人 + 200 无人，留少量不确定余量
 _lock = threading.Lock()
 _status_provider: Callable[[], dict] | None = None
+_devin_provider: Callable[[], dict] | None = None
 
 GAME_NAMES = {"gta5": "GTA5剧情", "mhw": "怪猎世界", "l4d2": "求生之路"}
 
@@ -31,6 +32,12 @@ def set_status_provider(fn: Callable[[], dict] | None) -> None:
     """注入 /api/idle-cam 的数据来源（main 的 _buddy_status）。"""
     global _status_provider
     _status_provider = fn
+
+
+def set_devin_provider(fn: Callable[[], dict] | None) -> None:
+    """注入 /api/devin-progress 的数据来源（main 的 DevinWatchdog.snapshot）。"""
+    global _devin_provider
+    _devin_provider = fn
 
 
 def record(img_b64: str, zh: str, ja: str, game: str, state: str,
@@ -243,6 +250,10 @@ def _make_handler():
                     self._reply(200, "application/json; charset=utf-8", body)
                 elif path == "/api/idle-cam":
                     data = _status_provider() if _status_provider else {"enabled": False}
+                    body = json.dumps(data, ensure_ascii=False).encode("utf-8")
+                    self._reply(200, "application/json; charset=utf-8", body)
+                elif path == "/api/devin-progress":
+                    data = _devin_provider() if _devin_provider else {"enabled": False}
                     body = json.dumps(data, ensure_ascii=False).encode("utf-8")
                     self._reply(200, "application/json; charset=utf-8", body)
                 elif path.startswith("/img/"):

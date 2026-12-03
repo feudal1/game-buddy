@@ -242,6 +242,9 @@ class BuddyBrain:
         # 最近一次回复实际走的上游（chat-proxy 回包 model 字段，如 zcode/glm-5.3-flash、
         # rab/glm-5.2、default/deepseek-chat）；旧版 chat-proxy 没这字段时退回 provider 名
         self.last_model_label = provider
+        # main 可挂一个动态上下文 provider（Devin/四足爬楼看守近况）；
+        # 每轮 system 现取，不进历史、不增加常驻状态。
+        self.extra_context_provider = None
 
     def _maybe_reset(self) -> None:
         if time.monotonic() - self._epoch >= self.reset_sec:
@@ -264,6 +267,12 @@ class BuddyBrain:
             music = ""
         if music:
             base += f"\n[背景音乐] B站听歌房正在放《{music}》"
+        try:
+            extra = str(self.extra_context_provider() or "") if self.extra_context_provider else ""
+        except Exception:  # noqa: BLE001
+            extra = ""
+        if extra:
+            base += f"\n[Devin/四足爬楼训练] {extra}"
         base += (
             "\n音乐控制：用户让你切歌/换首歌/暂停/继续/停止音乐，或点名放某首歌时，"
             "回复最后单独加一行「歌：下一首/暂停/继续/停止/选一首/放《歌名或歌手》」真正执行；"

@@ -84,12 +84,15 @@ def run_swe(
     cli: str = DEFAULT_CLI,
     model: str = DEFAULT_MODEL,
     timeout_sec: int = 600,
+    permission_mode: str | None = None,
 ) -> str:
     """跑一次全新 Devin(SWE) 会话，返回回复文本。"""
     if not CREDENTIALS.is_file():
         raise RuntimeError("Devin 未登录（先跑一次 devin.exe auth login）")
-    cmd = [cli, "--model", model, "--respect-workspace-trust", "false",
-           "-p", "--", prompt]
+    cmd = [cli, "--model", model]
+    if permission_mode:
+        cmd += ["--permission-mode", permission_mode]
+    cmd += ["--respect-workspace-trust", "false", "-p", "--", prompt]
     _log(f"SWE 无头调用: {prompt[:60]}{'…' if len(prompt) > 60 else ''}")
     proc = subprocess.run(
         cmd, cwd=cwd, capture_output=True, text=True, encoding="utf-8",

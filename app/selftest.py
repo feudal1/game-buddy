@@ -653,6 +653,13 @@ def main() -> None:
         autoshots.set_status_provider(None)
         assert json.loads(_ureq.urlopen(
             f"http://127.0.0.1:{port2}/api/idle-cam", timeout=10).read()) == {"enabled": False}
+        # /api/devin-progress：Devin/爬楼看守状态透传（任务栏/排查页可直接读）
+        autoshots.set_devin_provider(lambda: {"enabled": True, "training_text": "训练停了"})
+        assert json.loads(_ureq.urlopen(
+            f"http://127.0.0.1:{port2}/api/devin-progress", timeout=10).read())["training_text"] == "训练停了"
+        autoshots.set_devin_provider(None)
+        assert json.loads(_ureq.urlopen(
+            f"http://127.0.0.1:{port2}/api/devin-progress", timeout=10).read()) == {"enabled": False}
         srv2.shutdown()
 
         # 3.14) 闲时看一眼：假舵机板（/snap /move）+ 半路断连重试 + busy/掉线错误路径
@@ -976,6 +983,153 @@ def main() -> None:
     assert len(flips) == 3 and not st.awake
     st.feed_display(1)
     assert flips[-1] == (True, "屏幕亮"), flips
+
+    # devinwatch：训练结果扫描、进程归类、状态文案（不真启动训练、不读真实 sessions.db）
+    import sqlite3
+
+    import devinwatch
+
+    with TemporaryDirectory() as tdw:
+        root = Path(tdw)
+        repo = root / "quadruped-stairs"
+        runs = repo / "sim" / "runs"
+        seeds = repo / "seeds"
+        runs.mkdir(parents=True)
+        seeds.mkdir()
+        seed_data = {"score": -2.5, "best_reach": {"peak_climb_m": 0.386}}
+        (seeds / "quadreal-r1445.json").write_text(
+            json.dumps(seed_data), encoding="utf-8")
+        cold = devinwatch.collect_training_status(repo, processes=[])
+        assert cold["state"] == "never_started", cold
+        assert devinwatch.format_training_status(cold).startswith("四足爬楼梯训练：还没开始")
+        result = dict(seed_data)
+        result["best_reach"] = {"peak_climb_m": 0.75}
+        (runs / "quadreal-r1446.json").write_text(
+            json.dumps(result), encoding="utf-8")
+        stopped = devinwatch.collect_training_status(repo, processes=[])
+        assert stopped["state"] == "stopped", stopped
+        prof = stopped["profiles"]["realquad"]
+        assert prof["latest"]["round"] == 1446 and prof["latest"]["climb"] == 0.75
+        fake_proc = {"pid": 123, "name": "python.exe",
+                     "cmdline": r"python sim\autopilot_realquad.py",
+                     "profile": devinwatch.process_profile(r"python sim\autopilot_realquad.py")}
+        assert fake_proc["profile"] == "realquad"
+        assert devinwatch.process_profile('python -c "print(\'autopilot_realquad.py\')"') == ""
+        running = devinwatch.collect_training_status(repo, processes=[fake_proc])
+        assert running["state"] == "running" and running["profiles"]["realquad"]["running"]
+        result["best_reach"] = {"peak_climb_m": 1.40}
+        (runs / "quadreal-r1447.json").write_text(
+            json.dumps(result), encoding="utf-8")
+        complete = devinwatch.collect_training_status(repo, processes=[])
+        assert complete["state"] == "complete", complete
+        assert "1.400/1.32m" in devinwatch.format_training_status(complete)
+
+        # 本地 Devin sessions.db 最小表结构：tool 结尾且无锁 = interrupted；标题命中爬楼关键词。
+        db = root / "sessions.db"
+        con = sqlite3.connect(db)
+        con.execute("CREATE TABLE sessions (id TEXT, working_directory TEXT, backend_type TEXT, model TEXT, agent_mode TEXT, created_at REAL, last_activity_at REAL, title TEXT, main_chain_id INTEGER, hidden INTEGER, metadata TEXT, workspace_dirs TEXT)")
+        con.execute("CREATE TABLE message_nodes (session_id TEXT, node_id INTEGER, parent_node_id INTEGER, chat_message TEXT, created_at REAL, metadata TEXT)")
+        now = time.time()
+        con.execute("INSERT INTO sessions VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                    ("sess-a", r"E:\code", "local", "swe", "code", now, now,
+                     "继续四足机器人爬楼梯训练", 1, 0, "{}", "[]"))
+        chat = {"role": "tool", "content": "训练输出摘要", "tool_calls": []}
+        con.execute("INSERT INTO message_nodes VALUES (?,?,?,?,?,?)",
+                    ("sess-a", 1, None, json.dumps(chat, ensure_ascii=False), now, "{}"))
+        con.commit(); con.close()
+        sessions = devinwatch.read_devin_sessions(
+            limit=3, db_path=db, lock_dir=root / "no-locks")
+        assert sessions["available"] and sessions["sessions"][0]["status"] == "interrupted", sessions
+        assert sessions["sessions"][0]["relevant_training"] is True
+        assert "爬楼相关" in devinwatch.format_devin_sessions(sessions)
+
+        # swe_cli：看守专用 smart 权限模式确实传给 devin.exe（mock 子进程，不真呼叫）
+        import swe_cli
+
+        old_credentials = swe_cli.CREDENTIALS
+        swe_cli.CREDENTIALS = root / "credentials.toml"
+        swe_cli.CREDENTIALS.write_text("x=1", encoding="utf-8")
+
+        class _Done:
+            returncode = 0
+            stdout = "\n\n恢复好了"
+            stderr = ""
+
+        try:
+            with patch("subprocess.run", return_value=_Done()) as run_mock:
+                assert swe_cli.run_swe("去看看", permission_mode="smart") == "恢复好了"
+            cmd = run_mock.call_args[0][0]
+            assert "--permission-mode" in cmd and "smart" in cmd, cmd
+        finally:
+            swe_cli.CREDENTIALS = old_credentials
+
+        # 看守主循环：停稳后只叫一次 Devin；已有相关 Devin 工作中时不重复叫。
+        events = []
+        launches = []
+        cfg = {"auto_restart": True, "stop_grace_sec": 0.01,
+               "launch_cooldown_sec": 0, "max_launches_per_day": 2,
+               "speak_events": True, "permission_mode": "smart"}
+        devin_empty = {"available": True, "sessions": [], "error": ""}
+
+        def fake_launch(self, status_text):
+            launches.append(status_text)
+            self._launching = False
+
+        with patch.object(devinwatch, "collect_training_status", return_value=cold), \
+             patch.object(devinwatch, "read_devin_sessions", return_value=devin_empty), \
+             patch.object(devinwatch.DevinWatchdog, "_launch_devin", fake_launch):
+            watch = devinwatch.DevinWatchdog(
+                cfg, {}, emit=lambda k, zh, ja: events.append((k, zh)),
+                log=lambda _m: None, repo=repo,
+                state_path=root / "watch-state.json",
+                status_path=root / "watch-status.json")
+            watch.poll_once()       # 第一次只记录“开始停着”
+            assert not launches
+            time.sleep(0.02)
+            watch.poll_once()       # 超过 stop_grace_sec → 后台叫 Devin
+            deadline = time.time() + 2
+            while not launches and time.time() < deadline:
+                time.sleep(0.01)
+            assert len(launches) == 1, launches
+
+        active_devin = {"available": True, "error": "", "sessions": [
+            {"id": "x", "title": "四足爬楼梯训练", "status": "working",
+             "relevant_training": True}]}
+        with patch.object(devinwatch, "collect_training_status", return_value=cold), \
+             patch.object(devinwatch, "read_devin_sessions", return_value=active_devin), \
+             patch.object(devinwatch.DevinWatchdog, "_launch_devin", fake_launch):
+            before = len(launches)
+            watch2 = devinwatch.DevinWatchdog(
+                cfg, {}, emit=lambda k, zh, ja: None,
+                log=lambda _m: None, repo=repo,
+                state_path=root / "watch-state2.json",
+                status_path=root / "watch-status2.json")
+            watch2.poll_once()
+            time.sleep(0.02)
+            watch2.poll_once()
+            time.sleep(0.05)
+            assert len(launches) == before, "已有相关 Devin 工作中时不应重复呼叫"
+
+        # Devin 登录/额度失败时仍要把训练本地拉起来（先尝试 Devin，再 fallback）。
+        fallback_events = []
+        watch3 = devinwatch.DevinWatchdog(
+            cfg, {}, emit=lambda k, zh, ja: fallback_events.append((k, zh)),
+            log=lambda _m: None, repo=repo,
+            state_path=root / "watch-state3.json",
+            status_path=root / "watch-status3.json")
+        with patch("swe_cli.run_swe", side_effect=RuntimeError("Not logged in")), \
+             patch("swe_cli.blocked_remaining", return_value=0), \
+             patch.object(devinwatch, "start_training",
+                          return_value={"ok": True, "started": True, "pid": 456}) as start_mock:
+            watch3._launch_devin("训练停着")
+        assert start_mock.called, "Devin 失败时应本地 fallback 启动训练"
+        assert any(e[0] == "fallback_started" for e in fallback_events), fallback_events
+
+    # MCP：Devin/陪玩会话能发现训练状态与控制工具（这里只验证注册，不触发 start）
+    import gb_mcp_server
+
+    tool_names = {t["name"] for t in gb_mcp_server.TOOLS}
+    assert {"devin_progress", "quadruped_training", "quadruped_training_control"} <= tool_names
 
     print("SELFTEST OK")
 

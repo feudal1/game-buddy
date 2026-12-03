@@ -457,6 +457,25 @@ class BuddyApp:
             set_status_provider(self._buddy_status)  # 8797 /api/idle-cam → 任务栏活跃度/倒计时
         except Exception as e:  # noqa: BLE001
             log(f"陪玩状态接口不可用: {e}")
+
+        # ---- Devin/四足爬楼训练看守：陪玩能看见 Devin 会话进度；
+        # 训练停稳后按冷却呼叫一次 Devin(SWE) 去检查并续训 ----
+        self.devin_watch = None
+        try:
+            dw_cfg = self.cfg.get("devin_watch") or {}
+            if dw_cfg.get("enabled", True):
+                from autoshots import set_devin_provider
+                from devinwatch import DevinWatchdog
+
+                self.devin_watch = DevinWatchdog(
+                    dw_cfg, self.cfg.get("swe") or {},
+                    emit=self._emit_devinwatch, log=log)
+                set_devin_provider(self._devinwatch_snapshot)  # 8797 /api/devin-progress
+                self.brain.extra_context_provider = self._devinwatch_brain_context
+                threading.Thread(target=self.devin_watch.loop, daemon=True,
+                                 name="gb-devinwatch").start()
+        except Exception as e:  # noqa: BLE001
+            log(f"Devin/爬楼看守不可用: {e}")
         if self._screen_pause:
             try:
                 import screenwatch
@@ -1344,6 +1363,40 @@ class BuddyApp:
             "record_presence": False,
         }))
         return True
+
+    def _emit_devinwatch(self, kind: str, zh: str, ja: str) -> None:
+        """爬楼看守事件播报：AI陪玩开着就走字幕+语音，关了只留静默通知字幕。"""
+        if self._ai_buddy:
+            self._emit_segments([(zh, ja)], model_label="Devin看守")
+        else:
+            self.ui.put(("notice", zh))
+
+    def _devinwatch_snapshot(self) -> dict:
+        """8797/MCP 的 Devin 看守状态：优先读独立常驻看守写出的共享快照。
+
+        game-buddy 本体和 ts-assistant 拉起的 devinwatch.py 只有拿到命名互斥的一方
+        真正轮询；另一方仍要能给页面/大脑提供状态，所以状态走 devinwatch_status.json。
+        """
+        try:
+            from devinwatch import read_status_snapshot
+            shared = read_status_snapshot()
+            if shared:
+                return shared
+        except Exception:  # noqa: BLE001
+            pass
+        if self.devin_watch is not None:
+            try:
+                return self.devin_watch.snapshot()
+            except Exception:  # noqa: BLE001
+                pass
+        return {"enabled": False, "state": "unavailable"}
+
+    def _devinwatch_brain_context(self) -> str:
+        """给 BuddyBrain system 注入一行训练/Devin 看守近况（proxy 模式问起来能答）。"""
+        try:
+            return str(self._devinwatch_snapshot().get("training_text") or "")
+        except Exception:  # noqa: BLE001
+            return ""
 
     def _buddy_status(self) -> dict:
         """给 8797 /api/idle-cam（任务栏「AI陪玩」开关 + 「活跃度」+ 「AI看摄像头」倒计时）。
