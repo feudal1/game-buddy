@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import os
 import threading
 import time
 import urllib.error
@@ -1043,23 +1044,26 @@ def main() -> None:
         assert sessions["sessions"][0]["relevant_training"] is True
         assert "爬楼相关" in devinwatch.format_devin_sessions(sessions)
 
-        # swe_cli：看守专用 smart 权限模式确实传给 devin.exe（mock 子进程，不真呼叫）
+        # swe_cli：ACP 自动认证读取 windsurf_api_key，看守专用 smart 权限模式确实传进去（mock 不真呼叫）
         import swe_cli
 
         old_credentials = swe_cli.CREDENTIALS
         swe_cli.CREDENTIALS = root / "credentials.toml"
-        swe_cli.CREDENTIALS.write_text("x=1", encoding="utf-8")
-
-        class _Done:
-            returncode = 0
-            stdout = "\n\n恢复好了"
-            stderr = ""
+        swe_cli.CREDENTIALS.write_text('windsurf_api_key = "test-key"', encoding="utf-8")
 
         try:
-            with patch("subprocess.run", return_value=_Done()) as run_mock:
-                assert swe_cli.run_swe("去看看", permission_mode="smart") == "恢复好了"
-            cmd = run_mock.call_args[0][0]
-            assert "--permission-mode" in cmd and "smart" in cmd, cmd
+            with patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("WINDSURF_API_KEY", None)
+                assert swe_cli._read_windsurf_api_key() == "test-key"
+                seen = {}
+
+                def fake_acp(prompt, cwd, cli, timeout_sec, permission_mode=None):
+                    seen.update(prompt=prompt, cwd=cwd, permission_mode=permission_mode)
+                    return "恢复好了"
+
+                with patch.object(swe_cli, "_run_swe_acp", side_effect=fake_acp):
+                    assert swe_cli.run_swe("去看看", permission_mode="smart") == "恢复好了"
+                assert seen["permission_mode"] == "smart" and seen["cwd"] == swe_cli.DEFAULT_CWD, seen
         finally:
             swe_cli.CREDENTIALS = old_credentials
 

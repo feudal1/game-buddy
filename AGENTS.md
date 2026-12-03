@@ -1,6 +1,6 @@
 # AGENTS.md — game-buddy
 
-- Devin/四足爬楼看守（2026-12-03，`app/devinwatch.py` + config `devin_watch`）：每 60s 只读扫描本机 Devin CLI `sessions.db`（状态推断同 devin-dashboard）与 `E:\code\quadruped-stairs\sim\runs` 日志/结果/训练进程；8797 `GET /api/devin-progress` 看汇总，proxy 模式 BuddyBrain system 也会带一行训练近况。停了先等 `stop_grace_sec`（默认 180s）排除换轮空档，且无相关 Devin 会话正在工作时才呼叫 `swe_cli.run_swe(... permission_mode=smart)` 去检查并续训，默认冷却 1 小时、每日 3 次（状态在 ignored `app/devinwatch_state.json`）；Devin 呼叫失败时会本地后台续跑实物四足 autopilot 兜底，避免登录/额度问题让训练长期停摆。MCP 工具：`devin_progress`、`quadruped_training`、`quadruped_training_control(action=status/start)`；主仓库 `.devin/config.json` 已精确 allow 这三个 `mcp__gamebuddy__*` 工具。`start` 只后台启动实物四足 `sim/autopilot_realquad.py`，不提供停止，不替 quadruped-stairs 提交/推送。MCP stdio 响应必须带 JSON-RPC 2.0 的 `jsonrpc` 字段，否则 Devin 严格客户端能拉起进程但 `tools/list` 永远失败（2026-12-03 修过）。
+- Devin/四足爬楼看守（2026-12-03，`app/devinwatch.py` + config `devin_watch`）：每 60s 只读扫描本机 Devin CLI `sessions.db`（状态推断同 devin-dashboard）与 `E:\code\quadruped-stairs\sim\runs` 日志/结果/训练进程；8797 `GET /api/devin-progress` 看汇总，proxy 模式 BuddyBrain system 也会带一行训练近况。停了先等 `stop_grace_sec`（默认 180s）排除换轮空档，且无相关 Devin 会话正在工作时才呼叫 `swe_cli.run_swe(... permission_mode=smart)` 去检查并续训（走 `devin acp` + credentials.toml `windsurf_api_key` 自动认证，2026-12-03 实测无需交互 `devin auth login`），默认冷却 1 小时、每日 3 次（状态在 ignored `app/devinwatch_state.json`）；Devin 呼叫失败时会本地后台续跑实物四足 autopilot 兜底，避免登录/额度问题让训练长期停摆。MCP 工具：`devin_progress`、`quadruped_training`、`quadruped_training_control(action=status/start)`；主仓库 `.devin/config.json` 已精确 allow 这三个 `mcp__gamebuddy__*` 工具。`start` 只后台启动实物四足 `sim/autopilot_realquad.py`，不提供停止，不替 quadruped-stairs 提交/推送。MCP stdio 响应必须带 JSON-RPC 2.0 的 `jsonrpc` 字段，否则 Devin 严格客户端能拉起进程但 `tools/list` 永远失败（2026-12-03 修过）。
 - 常驻形态（2026-12-03 补充）：ts-assistant chat-proxy 启动时会拉起轻量 `pythonw app/devinwatch.py`，不依赖游戏陪玩本体常驻；陪玩本体里的内嵌看守与独立看守用 Windows 命名互斥 `Local\GameBuddyDevinWatch` 协调，只有一方真正扫描，另一方待命接管。共享快照写在 ignored `app/devinwatch_status.json`，独立看守事件经 8796 `{"cmd":"say"}` 推给在线陪玩播报；陪玩不在线时自动续训仍照常。
 - 2026-11-04：游戏人物控制正本迁至 `E:\code\game-dev`：`fivem/` 是 FiveM Lua，`gta5-story/` 是 ScriptHookV 单机 ASI。两者复用 8809 协议；`context.source=gta5-story` 标识故事模式，任务栏 wake_source 同步返回。LLM 请求期间即使心跳暂时超过 10 秒，Ctrl+Alt+G 仍交给人物，避免掉回普通陪聊。构建/原生动作及 HTTP 自测见 game-dev README。
 - GTA5 剧情阅读：`app/aiped.py` 在游戏状态心跳在线时约每 10 秒做一次静默截图文字识别；去重后滚动保留最多 48 条/15 分钟，并将最近剧情流提供给正常人物对话。过场期间 game-dev ASI 保留只读心跳、移除同伴并丢弃过场动作。没有独立 OCR 引擎，使用现有视觉模型识别可见文字；不可辨认的字幕不能猜。
@@ -15,8 +15,10 @@
   本仓库不用感知（实现见 ts-assistant AGENTS.md「模型设置」末条）。
 - `ai_mode=zcode`/`swe`（默认 zcode，本机已切 swe）：热键/文字唤起走
   `zcode_cli.run_zcode` 全新 ZCode 会话，或 `swe_cli.run_swe` 全新 Devin(SWE) 会话
-  （`devin.exe -p --model swe`，cwd=E:/code；**需先 `devin auth login` 一次**，
-  无 credentials.toml 预检直接失败不熔断；devin -p 不能附图，截图仍走 `_look_call`）。
+  （`devin.exe acp` NDJSON，cwd=E:/code；**不需要 `devin auth login` 交互登录态**——
+  同 ts-assistant 出片窗口，直接读 `%APPDATA%/devin/credentials.toml` 的 `windsurf_api_key`
+  走 ACP `authenticate`，`session/set_mode` 用调用方给的 smart/bypass 等权限模式；
+  不能附图，截图仍走 `_look_call`）。
   两个 CLI 都有额度/登录熔断（解析错误里的重置时间，无日期挡 30 分钟），
   熔断期跳过进程启动直接回退。截图「看一眼」仍走 `_autochat_call` 直连 GLM 视觉；
   **CLI 调用任何失败自动回退 `_call`→BuddyBrain→chat-proxy 回退链**（2026-11-09）。
