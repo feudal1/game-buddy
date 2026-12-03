@@ -18,6 +18,7 @@ from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from aiclient import AIOnlineError, split_reply_segments
+from devintasks import extract_devin_tasks
 from musicctl import extract_music_cmd, run_music_action
 
 AUTO_TICK_SEC = 180      # 无事件时多久自主说一句（2026-11-04 由 45s 调大：说话太频繁）
@@ -458,6 +459,14 @@ def _handle_state_locked(buddy, state: dict) -> dict:
         _log(f"aiped 音乐命令 {music_cmd} → {note or '失败/被拒'}")
         if note:
             buddy.ui.put(("chat_note", note))
+    # 游戏内对话（含 feudalworld/gta5-story/fivem）同样允许陪玩 AI 派遣 Devin；
+    # 剥离标签后再下发字幕，完成回报统一走 main 的 devin_done → BuddyBrain 转述
+    reply, devin_tasks = extract_devin_tasks(reply)
+    for _dt in devin_tasks:
+        try:
+            buddy._dispatch_devin(_dt)
+        except Exception as _e:  # noqa: BLE001
+            _log(f"aiped 派遣 Devin 失败: {_e}")
     if time.monotonic() - _last_user_at <= 900:
         wait = min(wait, 300)
     with _lock:

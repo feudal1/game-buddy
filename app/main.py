@@ -33,6 +33,7 @@ from aiclient import (AIOnlineError, BuddyBrain, DirectGLM, JA_VOICE_STYLE,
                       split_reply, split_reply_segments, split_seen_marker,
                       state_summary_for)
 from cadence import ACTIVITY_BANDS, AdaptiveCadence
+from devintasks import extract_devin_tasks, launch_devin_task
 from musicctl import extract_music_cmd, run_music_action
 from tts import Speaker
 from watcher import Watcher
@@ -1559,6 +1560,7 @@ class BuddyApp:
             snips: list[dict] = []
             manuals: list[str] = []
             autochats: list[dict] = []
+            devin_dones: list[dict] = []
             voice_done = False
             drained = False
             try:
@@ -1580,12 +1582,25 @@ class BuddyApp:
                         self.pending_events += payload
                     elif kind == "autochat":
                         autochats.append(payload)
+                    elif kind == "devin_done":
+                        devin_dones.append(payload)
                     elif kind == "voice_done":
                         voice_done = True
             except queue.Empty:
                 pass
             if not drained:
                 continue
+
+            # Devin 派遣回报：任何模式下都由陪玩 AI（BuddyBrain persona 链）
+            # 口语转述给用户；allow_devin=False 防回报回复又连锁派任务
+            for d in devin_dones:
+                brief = str(d.get("result") or "").strip().replace("\n", " ")[:600]
+                status = "完成了" if d.get("ok") else "失败了"
+                self._call(
+                    f"（Devin回报）你之前派给 Devin 的任务「{str(d.get('task') or '')[:80]}」{status}。"
+                    f"Devin 的原话：{brief}\n"
+                    "用一两组日/中口语向用户转达这个结果，别逐字念任务描述。",
+                    manual=False, requeue_on_fail=False, allow_devin=False)
 
             # zcode 模式：热键唤起（G/X 统一看图→GLM 视觉），战况事件只记录
             if zcode_mode:
@@ -1766,7 +1781,8 @@ class BuddyApp:
         return None
 
     def _call(self, text: str, manual: bool,
-              images: list[str] | None = None, requeue_on_fail: bool = False) -> None:
+              images: list[str] | None = None, requeue_on_fail: bool = False,
+              allow_devin: bool = True) -> None:
         try:
             self._ai_busy += 1
             reply = self.brain.chat(text, self._snapshot(), images=images)
@@ -1788,8 +1804,28 @@ class BuddyApp:
             log(f"音乐命令 {music_cmd} → {note or '失败/被拒'}")
             if note:
                 self.ui.put(("chat_note", note))
+        if allow_devin:
+            # KiraAI 式 XML 标签派遣：陪玩 AI 自己决定把开发/监控类工作交给 Devin，
+            # 标签不进字幕；完成结果经 devin_done 事件回到这里由它口语转述
+            reply, devin_tasks = extract_devin_tasks(reply)
+            for dt in devin_tasks:
+                self._dispatch_devin(dt)
         self._emit_segments(split_reply_segments(reply),
                             model_label=self.brain.last_model_label or "")
+
+    def _dispatch_devin(self, task: str) -> None:
+        ok, err = launch_devin_task(
+            task, self._devin_task_done,
+            swe_cfg=self.cfg.get("swe") or {}, log=log)
+        if ok:
+            log(f"陪玩 AI 派遣 Devin: {task[:120]}")
+            self.ui.put(("notice", f"（已派 Devin 后台处理：{task[:36]}{'…' if len(task) > 36 else ''}）"))
+        else:
+            log(f"Devin 派遣被拒: {err}")
+            self.ui.put(("notice", f"（Devin 没派出去：{err[:60]}）"))
+
+    def _devin_task_done(self, task: str, ok: bool, result: str) -> None:
+        self.jobs.put(("devin_done", {"task": task, "ok": ok, "result": result}))
 
     def _next_sub_id(self) -> int:
         with self._sub_seq_lock:

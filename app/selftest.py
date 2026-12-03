@@ -985,6 +985,34 @@ def main() -> None:
     st.feed_display(1)
     assert flips[-1] == (True, "屏幕亮"), flips
 
+    # devintasks：<devin> 标签抽取 + 派遣/并发上限（mock run_swe，不真呼叫）
+    import devintasks
+
+    clean, tasks = devintasks.extract_devin_tasks(
+        "日：任せてください。\n中：交给我吧。\n<devin>去 E:/code/game-dev 查同伴下车后走路朝向</devin>")
+    assert "<devin>" not in clean and "交给我吧" in clean, clean
+    assert tasks == ["去 E:/code/game-dev 查同伴下车后走路朝向"], tasks
+    clean2, tasks2 = devintasks.extract_devin_tasks("日：はい。\n中：好的。")
+    assert not tasks2 and clean2.strip().startswith("日："), (clean2, tasks2)
+
+    done_events = []
+    with patch("swe_cli.run_swe", return_value="修好了，下车朝向已校正") as _rs, \
+         patch("swe_cli.blocked_remaining", return_value=0.0):
+        ok, err = devintasks.launch_devin_task(
+            "测试任务", lambda t, o, r: done_events.append((t, o, r)), log=lambda _m: None)
+        assert ok, err
+        deadline = time.time() + 5
+        while not done_events and time.time() < deadline:
+            time.sleep(0.02)
+        assert done_events and done_events[0][1] is True, done_events
+        assert "修好了" in done_events[0][2]
+        # 提示词要求自包含与中文口语汇报
+        sent_prompt = _rs.call_args[0][0]
+        assert "委派" in sent_prompt and "转述给用户" in sent_prompt, sent_prompt[:300]
+    assert devintasks.active_count() == 0
+    bad_ok, bad_err = devintasks.launch_devin_task("", lambda *a: None, log=lambda _m: None)
+    assert not bad_ok and bad_err
+
     # devinwatch：训练结果扫描、进程归类、状态文案（不真启动训练、不读真实 sessions.db）
     import sqlite3
 
