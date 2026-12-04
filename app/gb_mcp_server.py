@@ -242,9 +242,10 @@ TOOLS = [
     },
     {
         "name": "quadruped_training_control",
-        "description": "控制四足爬楼梯训练：status=查状态，start=确认没在跑时后台启动实物四足 autopilot（不支持停止）",
+        "description": "控制四足爬楼梯训练：status=查状态；start/resume=恢复（话题转 active + 没在跑时后台启动实物四足 autopilot）；stop/pause=停训（杀训练进程 + 话题挂起，看守不再自动续训，直到恢复）",
         "inputSchema": {"type": "object",
-                        "properties": {"action": {"type": "string", "enum": ["status", "start"]}},
+                        "properties": {"action": {"type": "string",
+                                                  "enum": ["status", "start", "stop", "pause", "resume"]}},
                         "required": ["action"]},
     },
     {

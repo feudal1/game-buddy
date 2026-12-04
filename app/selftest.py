@@ -1184,6 +1184,7 @@ def main() -> None:
 
         with patch.object(devinwatch, "collect_training_status", return_value=cold), \
              patch.object(devinwatch, "read_devin_sessions", return_value=devin_empty), \
+             patch.object(devinwatch, "stair_topic_paused", return_value=False), \
              patch.object(devinwatch.DevinWatchdog, "_launch_devin", fake_launch):
             watch = devinwatch.DevinWatchdog(
                 cfg, {}, emit=lambda k, zh, ja: events.append((k, zh)),
@@ -1204,6 +1205,7 @@ def main() -> None:
              "relevant_training": True}]}
         with patch.object(devinwatch, "collect_training_status", return_value=cold), \
              patch.object(devinwatch, "read_devin_sessions", return_value=active_devin), \
+             patch.object(devinwatch, "stair_topic_paused", return_value=False), \
              patch.object(devinwatch.DevinWatchdog, "_launch_devin", fake_launch):
             before = len(launches)
             watch2 = devinwatch.DevinWatchdog(
@@ -1226,6 +1228,7 @@ def main() -> None:
             status_path=root / "watch-status3.json")
         with patch("swe_cli.run_swe", side_effect=RuntimeError("Not logged in")), \
              patch("swe_cli.blocked_remaining", return_value=0), \
+             patch.object(devinwatch, "stair_topic_paused", return_value=False), \
              patch.object(devinwatch, "start_training",
                           return_value={"ok": True, "started": True, "pid": 456}) as start_mock:
             watch3._launch_devin("训练停着")
@@ -1278,6 +1281,88 @@ def main() -> None:
                 watch4.poll_once()
             assert "unstuck" in [k for k, _ in stuck_events], stuck_events
             assert _tp.list_topics()[0]["status"] == "active"
+
+            # 挂起语义：话题 paused 时超过 grace 也不自动续训
+            _tp.set_status("1", "paused")
+            with patch.object(devinwatch, "collect_training_status", return_value=cold), \
+                 patch.object(devinwatch, "read_devin_sessions", return_value=devin_empty), \
+                 patch.object(devinwatch.DevinWatchdog, "_launch_devin", fake_launch):
+                launches_before = len(launches)
+                watch5 = devinwatch.DevinWatchdog(
+                    cfg, {}, emit=lambda k, zh, ja: None,
+                    log=lambda _m: None, repo=repo,
+                    state_path=root / "watch-state5.json",
+                    status_path=root / "watch-status5.json")
+                watch5.poll_once()
+                time.sleep(0.02)
+                watch5.poll_once()
+                time.sleep(0.05)
+                assert len(launches) == launches_before, "话题挂起中不应自动续训"
+                assert watch5._topic_paused is True
+
+            # 挂起中训练还在跑 → 看守强制停训（执法）
+            with patch.object(devinwatch, "collect_training_status", return_value=running_training), \
+                 patch.object(devinwatch, "read_devin_sessions", return_value=devin_empty), \
+                 patch.object(devinwatch, "stop_training",
+                              return_value={"ok": True, "killed": [1], "errors": []}) as stop_mock:
+                watch5.poll_once()
+            assert stop_mock.called, "挂起中训练还在跑应被看守杀掉"
+
+            # 恢复话题（paused→active）→ 记录卡住基线轮 = 当前最新轮
+            _tp.set_status("1", "active")
+            with patch.object(devinwatch, "collect_training_status", return_value=running_training), \
+                 patch.object(devinwatch, "read_devin_sessions", return_value=devin_empty), \
+                 patch.object(devinwatch, "stop_training",
+                              return_value={"ok": True, "killed": [], "errors": []}):
+                watch5.poll_once()
+            assert watch5.state.get("stuck_baseline_round") == 131, watch5.state
+
+            # 基线生效：历史累计 30 轮没创新高，但基线后只过 5 轮 → 不再立刻判卡住
+            stuckish = {
+                "state": "running", "primary": "realquad", "processes": [{"pid": 1}],
+                "profiles": {"realquad": {
+                    "latest": {"round": 130, "climb": 0.8}, "target_climb": 1.32,
+                    "rows": rows, "best_climb": 0.8}},
+            }
+            stuck_events2 = []
+            with patch.object(devinwatch, "collect_training_status", return_value=stuckish), \
+                 patch.object(devinwatch, "read_devin_sessions", return_value=devin_empty):
+                watch6 = devinwatch.DevinWatchdog(
+                    cfg2, {}, emit=lambda k, zh, ja: stuck_events2.append(k),
+                    log=lambda _m: None, repo=repo,
+                    state_path=root / "watch-state6.json",
+                    status_path=root / "watch-status6.json")
+                watch6.state["stuck_baseline_round"] = 125
+                watch6.poll_once()
+            assert "stuck" not in stuck_events2, stuck_events2
+            # 不挂基线的对照：同样的数据会判卡住
+            stuck_events3 = []
+            with patch.object(devinwatch, "collect_training_status", return_value=stuckish), \
+                 patch.object(devinwatch, "read_devin_sessions", return_value=devin_empty):
+                watch7 = devinwatch.DevinWatchdog(
+                    cfg2, {}, emit=lambda k, zh, ja: stuck_events3.append(k),
+                    log=lambda _m: None, repo=repo,
+                    state_path=root / "watch-state7.json",
+                    status_path=root / "watch-status7.json")
+                watch7.poll_once()
+            assert "stuck" in stuck_events3, stuck_events3
+            _tp.set_status("1", "active")  # 对照组又挂起了，恢复回来继续后面测试
+
+            # training_control：stop 杀进程+挂话题；start 恢复话题+启动
+            with patch.object(devinwatch, "scan_training_processes", return_value=[]), \
+                 patch.object(devinwatch, "stop_training",
+                              return_value={"ok": True, "killed": [9], "errors": [], "message": "已停"}):
+                res = devinwatch.training_control("stop", repo)
+            assert res.get("paused") is True and res.get("killed") == [9], res
+            assert _tp.list_topics()[0]["status"] == "paused"
+            with patch.object(devinwatch, "scan_training_processes", return_value=[]), \
+                 patch.object(devinwatch, "start_training",
+                              return_value={"ok": True, "started": True, "pid": 1, "message": "起了"}):
+                res = devinwatch.training_control("start", repo)
+            assert res.get("ok") and res.get("started"), res
+            assert _tp.list_topics()[0]["status"] == "active"
+            bad = devinwatch.training_control("bogus", repo)
+            assert not bad.get("ok") and "status/start/stop" in str(bad.get("error"))
 
             # 复盘：interval=0 必触发；画面模型 mock 掉，台账要写进复盘备注
             with patch.object(devinwatch, "collect_training_status", return_value=running_training), \

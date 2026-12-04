@@ -601,15 +601,88 @@ def format_devin_sessions(devin: dict) -> str:
     return "本地 Devin 会话（新到旧）：\n" + "\n".join(lines)
 
 
+def find_stair_topic() -> dict | None:
+    """话题台账里的爬楼训练话题（每次新鲜读文件，跨进程可见）；没有返回 None。"""
+    try:
+        import topics
+
+        for t in topics.list_topics():
+            if "爬楼" in str(t.get("title") or ""):
+                return t
+    except Exception:  # noqa: BLE001
+        return None
+    return None
+
+
+def stair_topic_paused() -> bool:
+    t = find_stair_topic()
+    return bool(t and t.get("status") == "paused")
+
+
+def set_stair_topic_status(status: str, note: str = "") -> dict | None:
+    try:
+        import topics
+
+        t = find_stair_topic()
+        if t:
+            return topics.set_status(str(t["id"]), status, note)
+    except Exception:  # noqa: BLE001
+        return None
+    return None
+
+
+def stop_training(repo: Path | str = DEFAULT_REPO) -> dict:
+    """杀掉所有爬楼训练相关进程（autopilot 连带训练子进程树）。"""
+    procs = scan_training_processes()
+    killed: list[int] = []
+    errors: list[str] = []
+    flags = subprocess.CREATE_NO_WINDOW if (sys.platform == "win32" and hasattr(subprocess, "CREATE_NO_WINDOW")) else 0
+    for p in procs:
+        pid = int(p.get("pid") or 0)
+        if pid <= 0 or pid in killed:
+            continue
+        try:
+            r = subprocess.run(
+                ["taskkill", "/PID", str(pid), "/T", "/F"],
+                capture_output=True, timeout=8, stdin=subprocess.DEVNULL,
+                creationflags=flags)
+            if r.returncode == 0:
+                killed.append(pid)
+            else:
+                errors.append(f"{pid}: taskkill rc={r.returncode}")
+        except (OSError, subprocess.TimeoutExpired) as e:
+            errors.append(f"{pid}: {e}")
+    return {"ok": not errors, "killed": killed, "errors": errors,
+            "message": (f"已停掉 {len(killed)} 个训练进程。" if killed else "没有在跑的训练进程。")
+            + (("；失败：" + ";".join(errors)) if errors else "")}
+
+
 def training_control(action: str = "status", repo: Path | str = DEFAULT_REPO) -> dict:
-    """MCP/看守共用控制口；当前只支持 status/start，不提供停止。"""
+    """MCP/看守共用控制口。
+
+    status 查状态；start/resume 续训（同时把爬楼话题转 active，允许看守自动续训）；
+    stop/pause 停训（杀训练进程 + 话题转 paused，看守不会再自动拉起，
+    挂起期间谁把训练跑起来看守都会再杀掉，直到话题恢复）。
+    """
     action = (action or "status").strip().lower()
     status = collect_training_status(repo)
     if action == "status":
         return {"ok": True, "action": action, "status": status,
+                "paused": stair_topic_paused(),
                 "message": format_training_status(status)}
-    if action != "start":
-        return {"ok": False, "error": "action 只支持 status/start", "status": status}
+    if action in ("stop", "pause"):
+        res = stop_training(repo)
+        set_stair_topic_status("paused", "手动停止训练：看守不再自动续训")
+        status2 = collect_training_status(repo, processes=scan_training_processes())
+        return {**res, "action": action, "status": status2, "paused": True,
+                "message": str(res.get("message") or "")
+                + "\n爬楼话题已挂起，看守不会再自动续训；恢复用 action=start。"
+                + "\n" + format_training_status(status2)}
+    if action not in ("start", "resume"):
+        return {"ok": False, "error": "action 只支持 status/start/stop（resume/pause 同义）",
+                "status": status}
+    if action == "resume" or stair_topic_paused():
+        set_stair_topic_status("active", "手动恢复训练")
     if status.get("running"):
         return {"ok": True, "started": False, "already_running": True, "status": status,
                 "message": "训练进程已经在跑，没有重复启动。"}
@@ -724,6 +797,9 @@ class DevinWatchdog:
         self._glm = None
         self._last_review_at = 0.0
         self._stuck = False
+        # 爬楼话题挂起状态（None=还没读过台账）；挂起 = 训练该停，看守不续训
+        self._topic_paused: bool | None = None
+        self._pause_kill_announced = False
 
     def snapshot(self) -> dict:
         with self._lock:
@@ -761,6 +837,7 @@ class DevinWatchdog:
             "launching": self._launching,
             "launches_today": len(self._launches_today()),
             "auto_restart": bool(self.cfg.get("auto_restart", True)),
+            "topic_paused": bool(self._topic_paused),
         }
         with self._lock:
             self._snapshot = snap
@@ -887,16 +964,21 @@ class DevinWatchdog:
         primary = training["profiles"][training["primary"]]
         m = progress_metrics(primary)
         threshold = int(self.cfg.get("stuck_rounds", 25) or 25)
-        stuck = m["rounds_since_best"] >= threshold
+        # 恢复跟进时记过基线轮：只数基线之后没创新高的轮数，
+        # 否则刚恢复的训练会因为历史累计轮数立刻又被判卡住。
+        baseline = int(self.state.get("stuck_baseline_round") or 0)
+        latest_round = int(m.get("latest_round") or 0)
+        since = min(int(m["rounds_since_best"]), max(0, latest_round - baseline))
+        stuck = since >= threshold
         if stuck and not self._stuck:
             self._stuck = True
             self._topic_status("paused",
-                               f"卡住：{m['rounds_since_best']} 轮没创新高（最好 {m['best_climb']:.2f} 米），等人来看")
+                               f"卡住：{since} 轮没创新高（最好 {m['best_climb']:.2f} 米），等人来看")
             self._event(
                 "stuck",
-                f"爬楼训练还在跑，但已经 {m['rounds_since_best']} 轮没创新高了，"
-                f"最好停在 {m['best_climb']:.2f} 米。我先把这话题挂起，等先生看看要不要改策略。",
-                "階段訓練は動いていますが、記録が伸びていません。いったん保留にしておきます。")
+                f"爬楼训练还在跑，但已经 {since} 轮没创新高了，"
+                f"最好停在 {m['best_climb']:.2f} 米。我先把训练停掉挂起，等先生看看要不要改策略。",
+                "階段訓練は動いていますが、記録が伸びていません。いったん停止して保留にしておきます。")
         elif not stuck and self._stuck:
             self._stuck = False
             self._topic_status("active", f"恢复进展：最好 {m['best_climb']:.2f} 米")
@@ -922,12 +1004,49 @@ class DevinWatchdog:
         training = collect_training_status(self.repo)
         devin = read_devin_sessions(limit=10)
         active = active_training_sessions(devin)
+        paused = self._topic_paused_fresh()
+        self._topic_transition(paused, training)
+        if paused and training.get("state") == "running":
+            self._enforce_pause()
         self._set_snapshot(training, devin, active)
         self._status_events(training)
         self._stuck_check(training)
         self._maybe_review(training)
         self._maybe_launch(training, active)
         return self.snapshot()
+
+    # ---- 挂起语义：爬楼话题 paused = 训练该停着，谁拉起来都杀掉，直到话题恢复 ----
+
+    def _topic_paused_fresh(self) -> bool:
+        return stair_topic_paused()
+
+    def _topic_transition(self, paused: bool, training: dict) -> None:
+        prev = self._topic_paused
+        self._topic_paused = paused
+        if not paused:
+            self._pause_kill_announced = False
+        if prev and not paused:
+            # 挂起恢复：以当前最新轮为基线，再给 stuck_rounds 轮机会才重新判卡住，
+            # 否则累计的「没创新高轮数」会让刚恢复的训练立刻又被挂起。
+            primary = training["profiles"][training["primary"]]
+            latest = primary.get("latest") or {}
+            rnd = latest.get("round")
+            if isinstance(rnd, int) and rnd >= 0:
+                self.state["stuck_baseline_round"] = rnd
+                _save_state(self.state, self.state_path)
+                self.log(f"爬楼话题恢复跟进，卡住基线轮 = r{rnd}")
+
+    def _enforce_pause(self) -> None:
+        res = stop_training()
+        if not res.get("killed"):
+            return
+        self.log(f"爬楼话题挂起中，停掉训练进程: {res.get('killed')}")
+        if not self._pause_kill_announced:
+            self._pause_kill_announced = True
+            self._event(
+                "pause_stop",
+                "爬楼训练挂起了，我把还在跑的训练停掉了；说一声继续再恢复。",
+                "階段訓練は一時停止中です。走っていた分は止めました。再開は言ってくださいね。")
 
     def _status_events(self, training: dict) -> None:
         primary = training["profiles"][training["primary"]]
@@ -946,16 +1065,15 @@ class DevinWatchdog:
                 self._event("complete", f"四足爬楼训练达标了，最好爬升 {climb:.2f} 米，目标 {target:.2f} 米。",
                             "階段訓練が目標に届きました。やりましたね。")
             elif state in ("stopped", "never_started") and last_state == "running":
-                self._event("stopped", "四足爬楼训练停了，我先盯着，确认不是换轮空档就叫 Devin 去接上。",
-                            "階段訓練が止まりました。少し確認してからデビンに引き継ぎます。")
+                if self._topic_paused:
+                    self.log("爬楼训练停了（话题挂起中，不叫 Devin 不续训）")
+                else:
+                    self._event("stopped", "四足爬楼训练停了，我先盯着，确认不是换轮空档就叫 Devin 去接上。",
+                                "階段訓練が止まりました。少し確認してからデビンに引き継ぎます。")
         if state == "complete":
             self._topic_status("done", f"达标了结：最好 {climb:.2f}/{target:.2f} 米")
-        elif state == "running":
-            t = self._stair_topic()
-            if t and t.get("status") == "done":
-                pass  # 已了结的不再复活（新一轮研究由人/AI重开）
-            elif not self._stuck:
-                self._topic_status("active")
+        # 注意：训练中不再自动把话题转 active——paused（手动暂停/卡住挂起）只能由
+        # 用户恢复（题：续 / MCP start）或恢复创新高时的 unstuck 解除，否则暂停永远挂不住。
         if isinstance(rnd, int) and rnd >= 0 and last_round is not None and rnd > int(last_round):
             self._event("round", f"爬楼训练进到第 {rnd} 轮，目前最好爬升 {climb:.2f} 米。",
                         f"階段訓練は第{rnd}ラウンドに進みました。")
@@ -966,6 +1084,10 @@ class DevinWatchdog:
 
     def _maybe_launch(self, training: dict, active: list[dict]) -> None:
         if not self.cfg.get("auto_restart", True):
+            return
+        if self._topic_paused:
+            # 话题挂起（手动暂停/卡住等人来看）= 不要自动续训，等人发话
+            self._stopped_since = None
             return
         if training.get("state") in ("running", "complete"):
             self._stopped_since = None
@@ -995,6 +1117,10 @@ class DevinWatchdog:
                          daemon=True, name="gb-devinwatch-launch").start()
 
     def _launch_devin(self, status_text: str) -> None:
+        if self._topic_paused_fresh():
+            self.log("爬楼话题挂起中，取消本次 Devin 续训呼叫")
+            self._launching = False
+            return
         zh = "四足爬楼训练停住了，我正在叫 Devin 去检查并续训。"
         ja = "階段訓練が止まっているので、デビンに確認と再開を任せます。"
         self._event("launching", zh, ja)
@@ -1017,6 +1143,10 @@ class DevinWatchdog:
                         "デビンが訓練を引き継ぎました。私は進行を見続けます。")
         except Exception as e:  # noqa: BLE001
             self.log(f"呼叫 Devin 续训失败: {e}")
+            if self._topic_paused_fresh():
+                # 呼叫期间用户让暂停了：别再本地兜底拉起
+                self.log("爬楼话题挂起中，放弃本地兜底续训")
+                return
             # Devin 登录/额度出问题时别让训练一直躺平：仍先按用户要求尝试叫 Devin，
             # 失败后直接用本地后台入口续跑。真正的代码故障留给下一轮 Devin/人工看日志。
             try:
