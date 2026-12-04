@@ -26,6 +26,7 @@ KEEP = 500  # 页面/图像与GLM标签共用保留上限；训练集目标 200 
 _lock = threading.Lock()
 _status_provider: Callable[[], dict] | None = None
 _devin_provider: Callable[[], dict] | None = None
+_chat_handler: Callable[[dict], dict] | None = None
 
 GAME_NAMES = {"gta5": "GTA5剧情", "mhw": "怪猎世界", "l4d2": "求生之路"}
 
@@ -40,6 +41,11 @@ def set_devin_provider(fn: Callable[[], dict] | None) -> None:
     """注入 /api/devin-progress 的数据来源（main 的 DevinWatchdog.snapshot）。"""
     global _devin_provider
     _devin_provider = fn
+
+
+def set_chat_handler(fn: Callable[[dict], dict] | None) -> None:
+    global _chat_handler
+    _chat_handler = fn
 
 
 def record(img_b64: str, zh: str, ja: str, game: str, state: str,
@@ -490,6 +496,42 @@ def _make_handler():
                     self._reply(500, "text/plain", str(e).encode("utf-8"))
                 except Exception:  # noqa: BLE001
                     pass
+
+        def do_POST(self):  # noqa: N802
+            path, _, _query = self.path.partition("?")
+            if path != "/api/chat":
+                self._reply(404, "text/plain", b"not found")
+                return
+            if _chat_handler is None:
+                body = json.dumps({"ok": False, "error": "陪玩聊天接口还没准备好"}, ensure_ascii=False).encode("utf-8")
+                self._reply(503, "application/json; charset=utf-8", body)
+                return
+            try:
+                length = int(self.headers.get("Content-Length") or "0")
+                if length > 12 * 1024 * 1024:
+                    raise ValueError("请求体过大")
+                raw = self.rfile.read(length) if length else b"{}"
+                payload = json.loads(raw.decode("utf-8") or "{}")
+                if not isinstance(payload, dict):
+                    raise ValueError("请求体必须是 JSON 对象")
+                result = _chat_handler(payload)
+                if not isinstance(result, dict):
+                    result = {"ok": False, "error": "陪玩聊天接口返回异常"}
+                body = json.dumps(result, ensure_ascii=False).encode("utf-8")
+                self._reply(200, "application/json; charset=utf-8", body)
+            except (ValueError, json.JSONDecodeError) as e:
+                body = json.dumps({"ok": False, "error": str(e)}, ensure_ascii=False).encode("utf-8")
+                self._reply(400, "application/json; charset=utf-8", body)
+            except Exception as e:  # noqa: BLE001
+                body = json.dumps({"ok": False, "error": str(e)}, ensure_ascii=False).encode("utf-8")
+                self._reply(500, "application/json; charset=utf-8", body)
+
+        def do_OPTIONS(self):  # noqa: N802
+            self.send_response(204)
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type")
+            self.end_headers()
 
         def _reply(self, code: int, ctype: str, body: bytes, cors: bool = True) -> None:
             self.send_response(code)

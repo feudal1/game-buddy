@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -281,6 +282,7 @@ class BuddyBrain:
         # 最近一次回复实际走的上游（chat-proxy 回包 model 字段，如 zcode/glm-5.3-flash、
         # rab/glm-5.2、default/deepseek-chat）；旧版 chat-proxy 没这字段时退回 provider 名
         self.last_model_label = provider
+        self._lock = threading.RLock()
         # main 可挂一个动态上下文 provider（Devin/四足爬楼看守近况）；
         # 每轮 system 现取，不进历史、不增加常驻状态。
         self.extra_context_provider = None
@@ -362,6 +364,16 @@ class BuddyBrain:
         return "".join(str(p.get("text") or "") for p in self._system_parts(state))
 
     def chat(
+        self,
+        user_text: str,
+        state: dict | None = None,
+        images: list[str] | None = None,
+        origin: str = "",
+    ) -> str:
+        with self._lock:
+            return self._chat_unlocked(user_text, state, images=images, origin=origin)
+
+    def _chat_unlocked(
         self,
         user_text: str,
         state: dict | None = None,

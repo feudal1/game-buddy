@@ -251,6 +251,7 @@ class BuddyApp:
         self._speech_sub: int | None = None
         self._last_model = ""
         self._ai_busy = 0  # 正在生成回复的调用数（字幕出来前的思考期也算忙）
+        self._chat_lock = threading.RLock()
 
         self.canvas.bind("<ButtonPress-1>", self._on_drag_start)
         self.canvas.bind("<B1-Motion>", self._on_drag_move)
@@ -454,9 +455,10 @@ class BuddyApp:
         self._idle_busy = False  # 闲时看一眼：从截图到AI说完这一轮
         self._idle_return_pending = False  # 判没人后又检测到键鼠动 → 已排了一次 30s 后提前看
         try:
-            from autoshots import set_status_provider
+            from autoshots import set_chat_handler, set_status_provider
 
             set_status_provider(self._buddy_status)  # 8797 /api/idle-cam → 任务栏活跃度/倒计时
+            set_chat_handler(self.web_chat)
         except Exception as e:  # noqa: BLE001
             log(f"陪玩状态接口不可用: {e}")
 
@@ -1401,6 +1403,55 @@ class BuddyApp:
         except Exception:  # noqa: BLE001
             return ""
 
+    def web_chat(self, payload: dict) -> dict:
+        started = time.time()
+        text = str((payload or {}).get("text") or "").strip()
+        raw_images = (payload or {}).get("images") or []
+        if isinstance(raw_images, str):
+            raw_images = [raw_images]
+        images: list[str] = []
+        if isinstance(raw_images, list):
+            for item in raw_images[:2]:
+                s = str(item or "").strip()
+                if s.startswith("data:image") and "," in s:
+                    s = s.split(",", 1)[1]
+                if s:
+                    images.append(s)
+        if not text and not images:
+            return {"ok": False, "error": "文字和截图至少要有一样"}
+        shown_text = text or "（屏幕截图）"
+        if images and text:
+            shown_text = f"（截图）{text}"
+        self.ui.put(("chat_user", {"text": shown_text, "source": "webchat"}))
+        self._user_spoke()
+        if text:
+            prompt = f"（用户在网页 AI 聊天页说）{text}"
+            if images:
+                prompt += "\n（附发送那一刻的电脑屏幕截图）"
+        else:
+            prompt = "（用户在网页 AI 聊天页发来一张屏幕截图）看看现在什么情况"
+        reply = self._call(
+            prompt,
+            manual=True,
+            images=images or None,
+            requeue_on_fail=False,
+            origin="AI聊天页",
+            source="webchat",
+        )
+        duration_ms = int((time.time() - started) * 1000)
+        if not reply:
+            return {"ok": False, "error": "AI 离线或回复为空", "durationMs": duration_ms}
+        zh, ja = split_reply(reply)
+        return {
+            "ok": True,
+            "reply": zh or reply,
+            "ja": ja,
+            "raw": reply,
+            "segments": [{"zh": z, "ja": j} for z, j in split_reply_segments(reply)],
+            "model": self.brain.last_model_label or "",
+            "durationMs": duration_ms,
+        }
+
     def _buddy_status(self) -> dict:
         """给 8797 /api/idle-cam（任务栏「AI陪玩」开关 + 「活跃度」+ 「AI看摄像头」倒计时）。
 
@@ -1795,7 +1846,17 @@ class BuddyApp:
 
     def _call(self, text: str, manual: bool,
               images: list[str] | None = None, requeue_on_fail: bool = False,
-              allow_devin: bool = True, origin: str = "") -> None:
+              allow_devin: bool = True, origin: str = "",
+              source: str | None = None) -> str:
+        with self._chat_lock:
+            return self._call_inner(
+                text, manual, images=images, requeue_on_fail=requeue_on_fail,
+                allow_devin=allow_devin, origin=origin, source=source)
+
+    def _call_inner(self, text: str, manual: bool,
+                    images: list[str] | None = None, requeue_on_fail: bool = False,
+                    allow_devin: bool = True, origin: str = "",
+                    source: str | None = None) -> str:
         try:
             self._ai_busy += 1
             reply = self.brain.chat(text, self._snapshot(), images=images, origin=origin)
@@ -1807,7 +1868,7 @@ class BuddyApp:
             if requeue_on_fail:
                 self.pending_events.append(text)
                 self.last_auto = time.time()  # 走 auto 节流，稍后再试
-            return
+            return ""
         finally:
             self._ai_busy -= 1
         self.ai_offline_shown = False
@@ -1829,7 +1890,9 @@ class BuddyApp:
             log(f"话题台账: {tn}")
             self.ui.put(("chat_note", tn))
         self._emit_segments(split_reply_segments(reply),
-                            model_label=self.brain.last_model_label or "")
+                            model_label=self.brain.last_model_label or "",
+                            source=source)
+        return reply
 
     def _dispatch_devin(self, task: str) -> None:
         ok, err = launch_devin_task(

@@ -665,6 +665,27 @@ def main() -> None:
         assert json.loads(_ureq.urlopen(
             f"http://127.0.0.1:{port2}/api/devin-progress", timeout=10).read()) == {"enabled": False}
 
+        autoshots.set_chat_handler(lambda payload: {
+            "ok": True,
+            "reply": "网页你好",
+            "echo": payload.get("text"),
+            "images": len(payload.get("images") or []),
+        })
+        chat_req = _ureq.Request(
+            f"http://127.0.0.1:{port2}/api/chat",
+            data=json.dumps({"text": "你好", "images": ["a"]}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        chat_resp = json.loads(_ureq.urlopen(chat_req, timeout=10).read())
+        assert chat_resp["ok"] and chat_resp["echo"] == "你好" and chat_resp["images"] == 1, chat_resp
+        autoshots.set_chat_handler(None)
+        try:
+            _ureq.urlopen(chat_req, timeout=10)
+            raise AssertionError("未注入聊天 handler 时应 503")
+        except _ureq.HTTPError as e:
+            assert e.code == 503, e.code
+
         # /context + /api/context-monitor：上下文构成监控页与摘要/详情接口
         import contextmon
 
