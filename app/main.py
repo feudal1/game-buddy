@@ -1408,6 +1408,16 @@ class BuddyApp:
     def web_chat(self, payload: dict) -> dict:
         started = time.time()
         text = str((payload or {}).get("text") or "").strip()
+        source = str((payload or {}).get("source") or "webchat").strip() or "webchat"
+        if source == "qq":
+            origin_label = "QQ"
+            prompt_head = "（用户从 QQ 机器人发来消息说）"
+            shot_only_prompt = "（用户从 QQ 机器人发来一张屏幕截图）看看现在什么情况"
+        else:
+            source = "webchat"
+            origin_label = "AI聊天页"
+            prompt_head = "（用户在网页 AI 聊天页说）"
+            shot_only_prompt = "（用户在网页 AI 聊天页发来一张屏幕截图）看看现在什么情况"
         raw_images = (payload or {}).get("images") or []
         if isinstance(raw_images, str):
             raw_images = [raw_images]
@@ -1424,21 +1434,21 @@ class BuddyApp:
         shown_text = text or "（屏幕截图）"
         if images and text:
             shown_text = f"（截图）{text}"
-        self.ui.put(("chat_user", {"text": shown_text, "source": "webchat"}))
+        self.ui.put(("chat_user", {"text": shown_text, "source": source}))
         self._user_spoke()
         if text:
-            prompt = f"（用户在网页 AI 聊天页说）{text}"
+            prompt = f"{prompt_head}{text}"
             if images:
                 prompt += "\n（附发送那一刻的电脑屏幕截图）"
         else:
-            prompt = "（用户在网页 AI 聊天页发来一张屏幕截图）看看现在什么情况"
+            prompt = shot_only_prompt
         reply = self._call(
             prompt,
             manual=True,
             images=images or None,
             requeue_on_fail=False,
-            origin="AI聊天页",
-            source="webchat",
+            origin=origin_label,
+            source=source,
         )
         duration_ms = int((time.time() - started) * 1000)
         if not reply:
