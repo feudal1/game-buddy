@@ -896,11 +896,13 @@ def main() -> None:
                 self.calls = 0
                 self.last_model_label = "fake-model"
 
-            def chat(self, t, images=None, origin=""):
+            def chat(self, t, images=None, origin="", meta_out=None):
                 self.calls += 1
                 self.last_text = t
                 self.last_images = images
                 self.last_origin = origin
+                if meta_out is not None:
+                    meta_out["assistant_idx"] = 0
                 return "收到啦，跟着你\n日：ついていく\n动：[{\"action\":\"follow\"}]\n等：600"
 
         class _FakeBuddy:
@@ -910,7 +912,8 @@ def main() -> None:
                 self.speak_q = _queue.Queue()
                 self._seg_seq = 0
 
-            def _emit_segments(self, segments, *, model_label="", source=None):
+            def _emit_segments(self, segments, *, model_label="", source=None,
+                               brain_idx=None):
                 """与 main._emit_segments 同形：发首段 text+speak，余段只排 speak。"""
                 segs = [(z, j) for z, j in segments if (z or j)]
                 if not segs:

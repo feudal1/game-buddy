@@ -448,9 +448,11 @@ def _handle_state_locked(buddy, state: dict) -> dict:
             user_text += "\n[当前游戏截图] 优先转写清晰可见的 GTA5 对话字幕、任务目标和提示，再据此理解剧情；无法辨认的文字不要猜。"
         else:
             user_text += "\n[当前游戏截图] 把清晰可见的画面和界面文字当作补充，无法确认的不要猜。"
+    chat_meta: dict = {}
     try:
         reply = buddy.brain.chat(user_text, images=images,
-                                 origin=f"游戏内人物/{source}")
+                                 origin=f"游戏内人物/{source}",
+                                 meta_out=chat_meta)
     except AIOnlineError as e:
         _log(f"aiped 对话失败: {e}")
         return {"say": "", "commands": []}
@@ -493,7 +495,8 @@ def _handle_state_locked(buddy, state: dict) -> dict:
         result["user"] = True
     if zh:
         buddy._emit_segments(segs, source=source,
-                             model_label=getattr(buddy.brain, "last_model_label", "") or "")
+                             model_label=getattr(buddy.brain, "last_model_label", "") or "",
+                             brain_idx=chat_meta.get("assistant_idx"))
         _log(f"aiped: {zh}  动作={commands or '无'} 下次等待={wait}s")
     return result
 

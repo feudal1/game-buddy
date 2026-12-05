@@ -180,6 +180,8 @@ class BuddyApp:
         self.jobs: "queue.Queue[tuple]" = queue.Queue()  # manual/snip/auto/voice_done → AI 线程
         self.speak_q: "queue.Queue[str]" = queue.Queue()  # AI 回复 → TTS 线程
         self._seg_pending: deque = deque()  # 多段回复的后续段（_tts_worker 读完一段排下一段）
+        self._seg_grp_seq = 0  # 每次 _emit_segments 一组，播出追踪组 id
+        self._airing: dict[int, dict] = {}  # grp -> {"idx": brain history 下标, "aired": [(zh,ja)...]}
         self.pending_events: list[str] = []
         self.last_auto = 0.0
         self.last_loop = 0.0
@@ -1580,11 +1582,16 @@ class BuddyApp:
         elif record_presence:
             reply, person_present = split_seen_marker(reply)
         zh, ja = split_reply(reply)
+        brain_idx = None
         if brain_note:
+            # 存原始双语行对而不是纯中文 zh——无「日：」格式的 assistant 历史
+            # 会教模型掉格式（语音全哑），这正是格式尾注要对抗的污染源
             self.brain.history.append({"role": "user", "content": brain_note})
-            self.brain.history.append({"role": "assistant", "content": zh})
+            self.brain.history.append({"role": "assistant", "content": reply})
+            brain_idx = len(self.brain.history) - 1
         self._emit_segments(split_reply_segments(reply),
-                            model_label=model_label)
+                            model_label=model_label,
+                            brain_idx=brain_idx)
         # 落盘到陪玩记录页
         try:
             from autoshots import record
@@ -1857,9 +1864,11 @@ class BuddyApp:
                     images: list[str] | None = None, requeue_on_fail: bool = False,
                     allow_devin: bool = True, origin: str = "",
                     source: str | None = None) -> str:
+        chat_meta: dict = {}
         try:
             self._ai_busy += 1
-            reply = self.brain.chat(text, self._snapshot(), images=images, origin=origin)
+            reply = self.brain.chat(text, self._snapshot(), images=images,
+                                    origin=origin, meta_out=chat_meta)
         except AIOnlineError as e:
             log(f"AI 离线: {e}")
             if not self.ai_offline_shown:
@@ -1891,7 +1900,8 @@ class BuddyApp:
             self.ui.put(("chat_note", tn))
         self._emit_segments(split_reply_segments(reply),
                             model_label=self.brain.last_model_label or "",
-                            source=source)
+                            source=source,
+                            brain_idx=chat_meta.get("assistant_idx"))
         return reply
 
     def _dispatch_devin(self, task: str) -> None:
@@ -1914,25 +1924,72 @@ class BuddyApp:
             return self._sub_seq
 
     def _emit_segments(self, segments: list[tuple[str, str]], *,
-                       model_label: str = "", source: str | None = None) -> int:
+                       model_label: str = "", source: str | None = None,
+                       brain_idx: int | None = None) -> int:
         """AI 一次多段回复：逐段上字幕+朗读。只把第一段排进 speak_q，其余进
         _seg_pending，_tts_worker 每读完一段排下一段（speak_q 串行天然保序）。
         字幕事件由 worker 在轮到该段朗读时才发（字幕和读的时候一起出现，
-        不提前显示）；字幕=中文，语音=日语；字幕等语音读完才关。返回首段 sub_id。"""
+        不提前显示）；字幕=中文，语音=日语；字幕等语音读完才关。返回首段 sub_id。
+
+        brain_idx：该回复在 brain.history 里的 assistant 下标。给了就把这条
+        历史随播出进度改写——llm 一次给十几段、用户中途打断时，没上字幕的段
+        不进历史，AI 不会误以为自己说过用户没听到的话。"""
         segs = [(str(zh or "").strip(), str(ja or "").strip())
                 for zh, ja in segments if str(zh or ja or "").strip()]
         if not segs:
             return 0
+        self._seg_grp_seq += 1
+        grp = self._seg_grp_seq
+        if brain_idx is not None:
+            self._airing[grp] = {"idx": brain_idx, "aired": []}
+            if len(self._airing) > 40:  # 封顶防漏：只留最近 40 组
+                for old in sorted(self._airing)[:-40]:
+                    self._airing.pop(old, None)
+            self._rewrite_airing_history(grp)
         for zh, ja in segs[1:]:
             self._seg_pending.append(
-                {"zh": zh, "ja": ja, "model": model_label, "source": source})
+                {"zh": zh, "ja": ja, "model": model_label, "source": source,
+                 "grp": grp})
         zh, ja = segs[0]
         sub_id = self._next_sub_id()
         if model_label:
             self._last_model = model_label
         self.speak_q.put({"sub_id": sub_id, "ja": ja, "zh": zh,
-                          "model": model_label, "source": source})
+                          "model": model_label, "source": source, "grp": grp})
         return sub_id
+
+    def _rewrite_airing_history(self, grp: int) -> None:
+        """把 grp 组已上字幕的段按「日：/中：」格式回写进 brain.history。
+
+        用户只算听过上了字幕的段；没播到的段（被打断/没轮到）不留进历史。
+        每小时重置清掉 history 后下标越界自动跳过。"""
+        rec = self._airing.get(grp)
+        if not rec:
+            return
+        parts = []
+        for z, j in rec["aired"]:
+            if j:
+                parts.append(f"日：{j}\n中：{z}" if z else f"日：{j}")
+            elif z:
+                parts.append(z)
+        text = "\n".join(parts)
+        idx = int(rec.get("idx", -1))
+        try:
+            with self.brain._lock:
+                if 0 <= idx < len(self.brain.history) \
+                        and self.brain.history[idx].get("role") == "assistant":
+                    self.brain.history[idx]["content"] = text
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _mark_aired(self, grp, zh, ja) -> None:
+        if grp is None:
+            return
+        rec = self._airing.get(grp)
+        if not rec:
+            return
+        rec["aired"].append((str(zh or "").strip(), str(ja or "").strip()))
+        self._rewrite_airing_history(grp)
 
     # ---------------- TTS 线程：读完才算完 ----------------
 
@@ -1946,15 +2003,18 @@ class BuddyApp:
                 model = str(item.get("model") or "")
                 source = item.get("source")
                 seconds = item.get("seconds")
+                grp = item.get("grp")
             else:  # 兼容旧 (sub_id, ja) 元组
                 sub_id, text = item
-                zh, model, source, seconds = "", "", None, None
+                zh, model, source, seconds, grp = "", "", None, None, None
             # 字幕和「开始播放」同一瞬上屏（on_start 由 provider 在真正出声前点）；
             # 合成期间屏幕空着，不再出现字幕比语音早几秒的情况
             shown = threading.Event()
 
-            def _show(sid=sub_id, z=zh, t=text, m=model, src=source, sec=seconds):
+            def _show(sid=sub_id, z=zh, t=text, m=model, src=source, sec=seconds,
+                      g=grp):
                 shown.set()
+                self._mark_aired(g, z, t)  # 字幕上屏 = 用户算看到了，回写进历史
                 self.ui.put(("text", {"text": z, "sub_id": sid,
                                       "wait_voice": bool(t), "model": m,
                                       "source": src, "seconds": sec}))
@@ -1985,7 +2045,8 @@ class BuddyApp:
                     self.speak_q.put({"sub_id": nxt_id, "ja": seg["ja"],
                                       "zh": seg["zh"],
                                       "model": seg.get("model", ""),
-                                      "source": seg.get("source")})
+                                      "source": seg.get("source"),
+                                      "grp": seg.get("grp")})
                     continue
             if spoken:
                 # 读完了 → 关这条字幕，并通知连麦循环读取最新战况继续生成

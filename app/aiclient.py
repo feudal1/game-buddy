@@ -369,9 +369,11 @@ class BuddyBrain:
         state: dict | None = None,
         images: list[str] | None = None,
         origin: str = "",
+        meta_out: dict | None = None,
     ) -> str:
         with self._lock:
-            return self._chat_unlocked(user_text, state, images=images, origin=origin)
+            return self._chat_unlocked(user_text, state, images=images, origin=origin,
+                                       meta_out=meta_out)
 
     def _chat_unlocked(
         self,
@@ -379,6 +381,7 @@ class BuddyBrain:
         state: dict | None = None,
         images: list[str] | None = None,
         origin: str = "",
+        meta_out: dict | None = None,
     ) -> str:
         """发一轮对话，返回回复文本；失败抛 AIOnlineError。
 
@@ -436,8 +439,14 @@ class BuddyBrain:
             _monitor_finish(monitor_id, model=self.last_model_label, error=str(e))
             raise
         _monitor_finish(monitor_id, reply=reply, model=self.last_model_label)
-        self.history.append(user_msg)
+        # 入历史的是瘦身版 user 消息：剥掉 base64 图片（否则之后每轮都重发图片、
+        # chat-proxy 按历史里有 image_url 全程误判视觉路由）和格式尾注
+        # （同一句话在 12 条历史里重复五六遍的指令噪音）；发送版保持原样。
+        store_text = input_text + (f"\n[截图×{len(images)}]" if images else "")
+        self.history.append({"role": "user", "content": store_text})
         self.history.append({"role": "assistant", "content": reply})
+        if meta_out is not None:
+            meta_out["assistant_idx"] = len(self.history) - 1
         return reply
 
     def _request(self, messages: list[dict]) -> str:

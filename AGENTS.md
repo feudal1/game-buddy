@@ -11,6 +11,7 @@
 - GTA5 剧情阅读：`app/aiped.py` 在游戏状态心跳在线时约每 10 秒做一次静默截图文字识别；去重后滚动保留最多 48 条/15 分钟，并将最近剧情流提供给正常人物对话。过场期间 game-dev ASI 保留只读心跳、移除同伴并丢弃过场动作。没有独立 OCR 引擎，使用现有视觉模型识别可见文字；不可辨认的字幕不能猜。
 
 - 上下文监控（2026-12-03，`app/contextmon.py` + autoshots 8797）：BuddyBrain 对话、DirectGLM 自动看图、vision fallback、GTA5 剧情 OCR 每轮都内存记录最近 120 次调用的 system/user/滚动历史构成来源、脱敏原始消息（图片 base64 只留大小占位）、模型/耗时/回复；页面 `http://127.0.0.1:8797/context`，API `GET /api/context-monitor` 摘要、`GET /api/context-monitor/<id>` 详情。监控含完整提示词，这两个接口不放 CORS（同源页面可读）；记录只在本进程内存，陪玩重启即清空。
+- 上下文三修（2026-12-05）：①BuddyBrain 历史里的 user 消息瘦身——剥 base64 截图（换「[截图×N]」占位）和格式尾注；此前截图整条进历史，chat-proxy messagesUseVision 扫全部 messages，截一次图后一小时内纯文本对话也全走视觉模型链且每轮重发图片。②多段回复按实际上字幕进度回写 brain.history（_emit_segments(brain_idx=) + _airing 组追踪 + _tts_worker._show 里 _mark_aired）：emit 时先清空该条 assistant 内容，每上一段字幕以「日：/中：」格式追加，用户打断没播的段不进历史——此前整段回复在 chat 返回瞬间全量进历史，seg_gap 180s 下 AI 常以为自己说过用户没听到的话。③自动巡视 brain_note 存原始双语行对不再存纯中文 zh（无「日：」格式历史会教模型掉格式）。rain.chat(meta_out=dict) 在锁内回传 assistant_idx，aiped 同步接入。
 - 仓库职责：L4D2 实时战况陪玩字幕（SourceMod 数据源 + tkinter 桌面端 + TTS 连麦循环）。
   视觉原型在 python-tools/game_buddy（截图+VLM），本仓库是它的结构化数据继任者，**不用视觉监控游戏**。
 - AI 全部走工作助手 chat-proxy `http://127.0.0.1:8787/api/chat`
