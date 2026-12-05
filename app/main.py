@@ -1409,10 +1409,15 @@ class BuddyApp:
         started = time.time()
         text = str((payload or {}).get("text") or "").strip()
         source = str((payload or {}).get("source") or "webchat").strip() or "webchat"
-        if source == "qq":
-            origin_label = "QQ"
-            prompt_head = "（用户从 QQ 机器人发来消息说）"
-            shot_only_prompt = "（用户从 QQ 机器人发来一张屏幕截图）看看现在什么情况"
+        if source in ("qq", "wechat"):
+            if source == "qq":
+                origin_label = "QQ"
+                prompt_head = "（用户从 QQ 机器人发来消息说）"
+                shot_only_prompt = "（用户从 QQ 机器人发来一张屏幕截图）看看现在什么情况"
+            else:
+                origin_label = "微信"
+                prompt_head = "（用户从微信客服会话发来消息说）"
+                shot_only_prompt = "（用户从微信客服会话发来一张屏幕截图）看看现在什么情况"
         else:
             source = "webchat"
             origin_label = "AI聊天页"
