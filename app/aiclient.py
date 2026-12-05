@@ -56,6 +56,26 @@ class AIOnlineError(RuntimeError):
     """chat-proxy 不在线 / 请求失败。"""
 
 
+def _log_usage(model: str, usage) -> None:
+    """每次 chat-proxy 调用记一笔 token 用量到 app/llm_usage.jsonl（费用追踪用，gitignored）。"""
+    if not isinstance(usage, dict) or not usage:
+        return
+    try:
+        from pathlib import Path as _P
+
+        rec = {
+            "time": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "model": model,
+            "prompt": int(usage.get("prompt_tokens") or 0),
+            "completion": int(usage.get("completion_tokens") or 0),
+            "total": int(usage.get("total_tokens") or 0),
+        }
+        with open(_P(__file__).parent / "llm_usage.jsonl", "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def split_reply_segments(reply: str) -> list[tuple[str, str]]:
     """双语回复 → [(中文字幕, 日语朗读), ...]，支持一次多段（2026-11-16）。
 
@@ -482,6 +502,7 @@ class BuddyBrain:
         model = str(data.get("model") or "").strip()
         if model:
             self.last_model_label = model
+        _log_usage(model, data.get("usage"))
         return reply
 
     def vision_once(self, text: str, images: list[str], origin: str = "") -> str:

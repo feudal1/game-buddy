@@ -12,8 +12,11 @@
 
 - 上下文监控（2026-12-03，`app/contextmon.py` + autoshots 8797）：BuddyBrain 对话、DirectGLM 自动看图、vision fallback、GTA5 剧情 OCR 每轮都内存记录最近 120 次调用的 system/user/滚动历史构成来源、脱敏原始消息（图片 base64 只留大小占位）、模型/耗时/回复；页面 `http://127.0.0.1:8797/context`，API `GET /api/context-monitor` 摘要、`GET /api/context-monitor/<id>` 详情。监控含完整提示词，这两个接口不放 CORS（同源页面可读）；记录只在本进程内存，陪玩重启即清空。
 - 上下文三修（2026-12-05）：①BuddyBrain 历史里的 user 消息瘦身——剥 base64 截图（换「[截图×N]」占位）和格式尾注；此前截图整条进历史，chat-proxy messagesUseVision 扫全部 messages，截一次图后一小时内纯文本对话也全走视觉模型链且每轮重发图片。②多段回复按实际上字幕进度回写 brain.history（_emit_segments(brain_idx=) + _airing 组追踪 + _tts_worker._show 里 _mark_aired）：emit 时先清空该条 assistant 内容，每上一段字幕以「日：/中：」格式追加，用户打断没播的段不进历史——此前整段回复在 chat 返回瞬间全量进历史，seg_gap 180s 下 AI 常以为自己说过用户没听到的话。③自动巡视 brain_note 存原始双语行对不再存纯中文 zh（无「日：」格式历史会教模型掉格式）。rain.chat(meta_out=dict) 在锁内回传 assistant_idx，aiped 同步接入。
+
+- 费用追踪（2026-12-05）：`app/llm_usage.jsonl`（gitignored）每轮 chat-proxy 调用记一行 {time,model,prompt,completion,total}（token 数来自上游 usage，回退重试的消耗不计）。当前 provider=wawa（config.json ai_provider），wawazz.xyz 按量计费的具体单价要去站内查，Devin 未知。glm/zcode Coding Plan key 2026-12-05 起持续 429（1309 计划限制/1113 余额不足），wawa 是现役主力。
 - 仓库职责：L4D2 实时战况陪玩字幕（SourceMod 数据源 + tkinter 桌面端 + TTS 连麦循环）。
   视觉原型在 python-tools/game_buddy（截图+VLM），本仓库是它的结构化数据继任者，**不用视觉监控游戏**。
+- plainCompletion 供应商点名（2026-12-05）：`provider` 除了 free/zcode，还可以直接给 providerRules 里的供应商名（wawa/rabit/gongyi/op 等）——该供应商的整条 modelOrder 链优先打头，其余供应商仍按原序作回退；空/未知名退回原默认逻辑。入口 DEEPSEEK_API_KEY 检查同步放行。实现：`pickUpstreamChatChain` 尾部按 label 前缀重排。背景：zcode GLM Coding Plan key 429 超限+wawa 直连偶发 reset 时，free 池垃圾模型（flint 20-30s/条、scaledown 400）会堵死回退链（实测整链 267s），点名 wawa 后陪玩请求 5-44s 出结果。wawa modelOrder 已调为 terra 打头（便宜），sol 其次、luna 兜底。
 - AI 全部走工作助手 chat-proxy `http://127.0.0.1:8787/api/chat`
   （`plainCompletion+noMemoryInject`，默认带 `provider=zcode` → 智谱 GLM-5.3-Flash，
   key 在工作助手「AI 模型 Key 设置」页填 / `.local/zcode-config.json`）。本仓库不存密钥。

@@ -17,3 +17,4 @@ app/devinwatch_status.json
 app/devinwatch.log
 overlay/GameBuddyOverlay.exe
 app/topics.json
+app/llm_usage.jsonl
