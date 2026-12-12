@@ -100,6 +100,48 @@ class Speaker:
         _log(f"全部 TTS 失败（{last_err[:200]}）")
         return False
 
+    def fetch_wav(self, text: str) -> bytes | None:
+        """只合成 WAV，不播放（手机端复用同一段音频）。"""
+        text = (text or "").strip()
+        if not text:
+            return None
+        provider = self.cfg.get("provider", "auto")
+        if provider == "off":
+            return None
+        if provider == "auto":
+            order = [p for p in (self._working, "gsvinfer", "gsv", "gsvrole") if p]
+            seen: set[str] = set()
+            order = [p for p in order if not (p in seen or seen.add(p))]
+        else:
+            if provider == "gsv":
+                order = ["gsv", "gsvinfer", "gsvrole"]
+            else:
+                order = [provider] if provider not in ("sapi", "off") else []
+        for p in order:
+            fn = getattr(self, f"_fetch_wav_{p}", None)
+            if not fn:
+                continue
+            try:
+                wav = fn(text)
+                if wav:
+                    if p != "sapi":
+                        self._working = p
+                    return wav
+            except Exception as e:  # noqa: BLE001
+                _log(f"fetch_wav {p}: {e}")
+        return None
+
+    def speak_wav(self, wav: bytes, on_start=None) -> bool:
+        """播放已有 WAV（与 fetch_wav 配对，避免重复合成）。"""
+        if not wav or len(wav) < 44:
+            return False
+        self._start_cb = on_start
+        import winsound
+
+        self._fire_start()
+        winsound.PlaySound(wav, winsound.SND_MEMORY)
+        return True
+
     # ------------------------------------------------------------------
     # 天津风 GSV 推理子进程（py -3.12）
 
@@ -236,6 +278,48 @@ class Speaker:
 
         self._fire_start()  # WAV 到手、即将播放
         winsound.PlaySound(wav, winsound.SND_MEMORY)  # 同步：播完才返回
+
+    def _fetch_wav_gsv(self, text: str) -> bytes:
+        url = self.cfg.get("gsv_url", "http://127.0.0.1:8791").rstrip("/") + "/infer"
+        req_obj: dict = {"text": text}
+        if self.cfg.get("gsv_preset"):
+            req_obj["preset"] = self.cfg["gsv_preset"]
+        body = json.dumps(req_obj, ensure_ascii=False).encode("utf-8")
+        req = urllib.request.Request(url, data=body, method="POST",
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=600) as r:
+            raw = r.read()
+            ct = r.headers.get("Content-Type", "")
+        if "json" in ct:
+            obj = json.loads(raw.decode("utf-8"))
+            raise RuntimeError(f"gsv /infer 失败: {str(obj)[:150]}")
+        return raw
+
+    def _fetch_wav_gsvrole(self, text: str) -> bytes:
+        url = self.cfg.get("gsv_role_url", "http://127.0.0.1:9880").rstrip("/") + "/ttsrole"
+        payload = {
+            "text": text,
+            "role": self.cfg.get("gsv_role", "mika"),
+            "text_lang": self.cfg.get("gsv_text_lang", "zh"),
+        }
+        body = urllib.parse.urlencode(payload).encode("utf-8")
+        req = urllib.request.Request(url, data=body, method="POST")
+        with urllib.request.urlopen(req, timeout=120) as r:
+            raw = r.read()
+            ct = r.headers.get("Content-Type", "")
+        if "json" in ct:
+            import base64
+
+            obj = json.loads(raw.decode("utf-8"))
+            audio = obj.get("audio")
+            if not audio:
+                raise RuntimeError(f"ttsrole 未返回音频: {str(obj)[:120]}")
+            return base64.b64decode(audio)
+        return raw
+
+    def _fetch_wav_gsvinfer(self, text: str) -> bytes | None:
+        # 子进程走播放链路，暂不拆纯 WAV
+        return None
 
     # GPT-SoVITS api_role：POST /ttsrole 拿 wav，本进程同步播放
     def _speak_gsvrole(self, text: str) -> None:

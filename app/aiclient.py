@@ -291,11 +291,17 @@ class DirectGLM:
 
 class BuddyBrain:
     def __init__(self, chat_url: str, persona: str, reset_minutes: int = 60,
-                 provider: str = "free", voice_style: str = ""):
+                 provider: str = "free", voice_style: str = "",
+                 devin_context: bool = True, cursor_context: bool = False,
+                 chat_model: str = "", opencode_context: bool = True):
         self.chat_url = chat_url
         self.persona = persona
         self.provider = provider
         self.voice_style = voice_style or JA_VOICE_STYLE
+        self.devin_context = bool(devin_context)
+        self.cursor_context = bool(cursor_context)
+        self.opencode_context = bool(opencode_context)
+        self.chat_model = str(chat_model or "").strip()
         self.reset_sec = reset_minutes * 60
         self.history: list[dict] = []
         self._epoch = time.monotonic()
@@ -341,7 +347,7 @@ class BuddyBrain:
             extra = str(self.extra_context_provider() or "") if self.extra_context_provider else ""
         except Exception:  # noqa: BLE001
             extra = ""
-        if extra:
+        if self.devin_context and extra:
             add("devinwatch", "Devin/四足爬楼训练", f"\n[Devin/四足爬楼训练] {extra}")
         try:
             from topics import format_for_prompt
@@ -367,17 +373,64 @@ class BuddyBrain:
             "回复最后单独加一行「歌：下一首/暂停/继续/停止/选一首/放《歌名或歌手》」真正执行；"
             "「歌：」行不显示也不朗读。问现在放什么歌就看[背景音乐]回答，没有就是没在放。",
         )
-        add(
-            "devin_rules",
-            "Devin派遣规则",
-            "\nDevin 派遣：用户让你盯/查/修代码仓库里的问题、看训练或开发进度、做开发监控类任务时，"
-            "在回复末尾单独加 <devin>任务描述</devin> 真正派 Devin 后台去做，标签不显示也不朗读。"
-            "任务描述必须自包含——Devin 看不到这段对话，要把用户原话、涉及的仓库名/路径、现象、"
-            "目标都写清楚。派遣时你的台词里自然带一句「我让人去看看」之类的话。"
-            "之后你会收到（Devin回报）消息，到时用口语向用户转述结果。"
-            "用户明确点名让 Devin 改/查/做时必须派；闲聊、看图、音乐绝不派；"
-            "用户没提开发/监控需求绝不派；一次最多派一个。",
-        )
+        try:
+            from schedulectl import format_schedule_context, schedule_rules_text
+
+            sched_ctx = format_schedule_context()
+            add("daily_schedule_rules", "日程生成规则", schedule_rules_text())
+        except Exception:  # noqa: BLE001
+            sched_ctx = ""
+        if sched_ctx:
+            add("daily_schedule", "今日日程", f"\n[今日日程] {sched_ctx}")
+        if self.opencode_context:
+            if self.cursor_context:
+                devin_hint = "用户点名 Cursor 时才改用 <cursor>；同一件事只派一个。"
+            elif self.devin_context:
+                devin_hint = (
+                    "用户点名 Devin、或要长期盯 Devin 训练/会话进度时才改用 <devin>；"
+                    "同一件事只派一个。"
+                )
+            else:
+                devin_hint = ""
+            add(
+                "opencode_rules",
+                "OpenCode派遣规则",
+                "\nOpenCode 派遣：用户让你改/查代码仓库、修 bug、跑命令、看项目进度这类开发任务时，"
+                "在回复末尾单独加 <opencode>任务描述</opencode> 派本机 OpenCode 后台去做，"
+                "标签不显示也不朗读。任务描述必须自包含——OpenCode 看不到这段对话，"
+                "要把用户原话、涉及的仓库名/路径、现象、目标都写清楚。"
+                "派遣时台词里自然带一句「我让 OpenCode 去看看」之类的话。"
+                "之后你会收到（OpenCode回报）消息，到时用口语向用户转述结果。"
+                + devin_hint +
+                "闲聊、看图、音乐绝不派；用户没提开发/监控需求绝不派；一次最多派一个。",
+            )
+        if self.cursor_context:
+            add(
+                "cursor_rules",
+                "Cursor派遣规则",
+                "\nCursor 派遣：用户让你改/查代码仓库、修 bug、看进度、做开发监控时，"
+                "在回复末尾单独加 <cursor>任务描述</cursor> 派本机 Cursor Agent 后台去做，"
+                "标签不显示也不朗读。任务必须自包含——Cursor 看不到对话，要写清路径/现象/目标。"
+                "台词里自然带一句「我让 Cursor 去看看」。之后你会收到（Cursor回报）消息，"
+                "用口语转述结果。闲聊、看图、音乐绝不派；用户没提开发需求绝不派；一次最多派一个。",
+            )
+        elif self.devin_context:
+            devin_scope = (
+                "用户点名 Devin、或要长期盯训练/Devin 会话进度、做开发监控类任务时"
+                if self.opencode_context else
+                "用户让你盯/查/修代码仓库里的问题、看训练或开发进度、做开发监控类任务时"
+            )
+            add(
+                "devin_rules",
+                "Devin派遣规则",
+                f"\nDevin 派遣：{devin_scope}，"
+                "在回复末尾单独加 <devin>任务描述</devin> 真正派 Devin 后台去做，标签不显示也不朗读。"
+                "任务描述必须自包含——Devin 看不到这段对话，要把用户原话、涉及的仓库名/路径、现象、"
+                "目标都写清楚。派遣时你的台词里自然带一句「我让人去看看」之类的话。"
+                "之后你会收到（Devin回报）消息，到时用口语向用户转述结果。"
+                "用户明确点名让 Devin 改/查/做时必须派；闲聊、看图、音乐绝不派；"
+                "用户没提开发/监控需求绝不派；一次最多派一个。",
+            )
         return parts
 
     def _system(self, state: dict | None) -> str:
@@ -470,21 +523,18 @@ class BuddyBrain:
         return reply
 
     def _request(self, messages: list[dict]) -> str:
-        payload = json.dumps(
-            {
-                "messages": messages,
-                # 关掉 chat-proxy 的 Agent 工具循环 / 记忆注入：只要单轮闲聊
-                "plainCompletion": True,
-                "noMemoryInject": True,
-                "disableTools": True,
-                "chatSessionKey": "game-buddy",
-                "reasoning_effort": "none",
-                # 模型路由：free = 免费模型优先（chat-proxy :free 上游打头，不走 zcode/GLM）；
-                # zcode = 智谱 GLM-5.3-Flash（key 在工作助手设置页填）
-                "provider": self.provider,
-            },
-            ensure_ascii=False,
-        ).encode("utf-8")
+        body: dict = {
+            "messages": messages,
+            "plainCompletion": True,
+            "noMemoryInject": True,
+            "disableTools": True,
+            "chatSessionKey": "game-buddy",
+            "reasoning_effort": "none",
+            "provider": self.provider,
+        }
+        if self.chat_model:
+            body["model"] = self.chat_model
+        payload = json.dumps(body, ensure_ascii=False).encode("utf-8")
         req = urllib.request.Request(
             self.chat_url,
             data=payload,

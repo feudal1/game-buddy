@@ -36,6 +36,7 @@ from cadence import ACTIVITY_BANDS, AdaptiveCadence
 from devintasks import extract_devin_tasks, launch_devin_task
 from topics import extract_topic_cmds
 from musicctl import extract_music_cmd, run_music_action
+from schedulectl import apply_schedule_tag
 from tts import Speaker
 from watcher import Watcher
 
@@ -51,7 +52,7 @@ MAX_WIDTH = 900
 MOD_ALT, MOD_CONTROL, MOD_SHIFT = 0x1, 0x2, 0x4
 WM_HOTKEY = 0x0312
 HK_INPUT, HK_SNIP = 1, 2
-IDLE_MIN_GAP_SEC = 180.0  # 闲时（没玩游戏）最快每 3 分钟看一眼；游戏里不设此下限
+IDLE_MIN_GAP_SEC = 1200.0  # 闲时（没玩游戏）最快每 20 分钟看一眼；游戏里不设此下限
 SUB_LINGER_MS = 5000      # 语音读完后字幕多停 5 秒再收（别跟语音同步消失）
 IDLE_PRESENT_SEC = 300.0  # 闲时判人在：距上次键鼠输入 < 5 分钟算「在用电脑」
 # 远端渠道（QQ 机器人 / 微信客服）只回这一句：不喂主动巡视节奏、不调活跃度、不清朗读队列。
@@ -177,7 +178,8 @@ def hotkey_loop(hotkeys: dict[int, tuple[int, list[int]]], ui: "queue.Queue") ->
 
 
 class BuddyApp:
-    def __init__(self, opening_text: str, push_srv: socket.socket):
+    def __init__(self, opening_text: str, push_srv: socket.socket, *, boot: bool = False):
+        self._boot = boot
         self.cfg = cfgmod.load()
         self.ui: "queue.Queue[tuple]" = queue.Queue()    # text/notice/hotkey → GUI
         self.jobs: "queue.Queue[tuple]" = queue.Queue()  # manual/snip/auto/voice_done → AI 线程
@@ -203,12 +205,21 @@ class BuddyApp:
 
         # 角色卡口风（characters.py 选卡）：对话 system 和各 autochat prompt 共用
         self.voice_style = str(self.cfg.get("voice_style") or JA_VOICE_STYLE)
+        self._cursor_buddy_context = cfgmod.cursor_buddy_context_enabled(self.cfg)
+        self._devin_buddy_context = (
+            cfgmod.devin_buddy_context_enabled(self.cfg) and not self._cursor_buddy_context
+        )
+        self._opencode_buddy_context = cfgmod.opencode_buddy_context_enabled(self.cfg)
         self.brain = BuddyBrain(
             self.cfg["chat_url"],
             self.cfg["persona"],
             self.cfg["context_reset_minutes"],
             provider=self.cfg.get("ai_provider", "free"),
             voice_style=self.voice_style,
+            devin_context=self._devin_buddy_context,
+            cursor_context=self._cursor_buddy_context,
+            opencode_context=self._opencode_buddy_context,
+            chat_model=str(self.cfg.get("chat_model") or ""),
         )
         self.speaker = Speaker(self.cfg.get("tts", {}))
 
@@ -290,7 +301,7 @@ class BuddyApp:
         ctl_bar = tk.Frame(self.win)
         ctl_bar.pack(fill="x", padx=8, pady=(3, 0))
         self._buddy_var = tk.BooleanVar(
-            value=bool(self.cfg.get("ai_buddy", True)))
+            value=bool(self.cfg.get("ai_buddy", False)))
         tk.Checkbutton(
             ctl_bar, text="AI陪玩", variable=self._buddy_var,
             command=self._on_buddy_check,
@@ -435,22 +446,32 @@ class BuddyApp:
             on_fallback=lambda message: log("视觉模型切换: " + message),
         )
         # ---- AI陪玩总开关（任务栏按钮切换）+ 统一自适应节奏（游戏里巡视 / 闲时看一眼共用一条间隔） ----
-        self._ai_buddy = bool(self.cfg.get("ai_buddy", True))
+        self._ai_buddy = bool(self.cfg.get("ai_buddy", False))
+        if self._boot:
+            # 开机/守护拉起：主进程常驻，主动巡视与闲时看一眼默认关，由任务栏「AI陪玩」开
+            self._set_ai_buddy(False, persist=False)
+            if hasattr(self, "_buddy_var"):
+                self._buddy_var.set(False)
+            log("开机拉起：AI陪玩主动节奏默认关（任务栏「AI陪玩」可开）")
         self._user_spoke_recently = False  # 游戏里不看摄像头：这轮巡视之间用户有没有说话（调频靠对话）
         self._auto_chat_on = float(self.cfg.get("auto_chat_minutes") or 0) > 0  # 数值只当开关
         idle_cfg = self.cfg.get("idle_cam") or {}
         self._idle_on = float(idle_cfg.get("minutes") or 0) > 0  # 数值只当开关
         cad_cfg = self.cfg.get("buddy_cadence") or {}
         pivot = float(cad_cfg.get("pivot_sec", 1200))
+        self._cad_min = float(cad_cfg.get("min_gap_sec", 60))
+        self._cad_max = float(cad_cfg.get("max_gap_sec", 43200))
         self.cadence = AdaptiveCadence(
             start=pivot,
-            min_gap=float(cad_cfg.get("min_gap_sec", 60)),
-            max_gap=float(cad_cfg.get("max_gap_sec", 43200)),
+            min_gap=self._cad_min,
+            max_gap=self._cad_max,
             pivot=pivot,
         )
+        # min==max → 不玩游戏时固定主动间隔，不调键鼠 ÷2/×2
+        self._idle_fixed_gap = self._cad_min == self._cad_max
         # 统一计时：_last_look_at = 上次主动看的时刻，_next_look_at = 下次到点（间隔一变就重算）
         self._last_look_at = time.time()  # 开机先等满一个间隔再看
-        self._next_look_at = self._last_look_at + self.cadence.gap
+        self._next_look_at = self._last_look_at + self._effective_gap()
         # 活跃度挡位（任务栏「活跃度」弹窗切，持久在 config.json buddy_activity_level）：
         # 开机应用上次保存的挡位（给节奏加夹逼区间 + 按新间隔重算下次时间），不重复落盘；
         # 旧配置里的 "auto"（全距自动挡，已移除）按中挡处理
@@ -481,7 +502,8 @@ class BuddyApp:
                     emit=self._emit_devinwatch, log=log,
                     app_cfg=self.cfg)
                 set_devin_provider(self._devinwatch_snapshot)  # 8797 /api/devin-progress
-                self.brain.extra_context_provider = self._devinwatch_brain_context
+                if self._devin_buddy_context:
+                    self.brain.extra_context_provider = self._devinwatch_brain_context
                 threading.Thread(target=self.devin_watch.loop, daemon=True,
                                  name="gb-devinwatch").start()
         except Exception as e:  # noqa: BLE001
@@ -852,6 +874,13 @@ class BuddyApp:
                     item["source"] = source  # gta5-story/fivem/…，网页端按此过滤
                 with self._chat_history_path.open("a", encoding="utf-8") as stream:
                     stream.write(json.dumps(item, ensure_ascii=False) + "\n")
+                try:
+                    import mobilefanout
+
+                    mobilefanout.publish_history_line(
+                        role=role, text=text, stamp=stamp, source=source)
+                except Exception:  # noqa: BLE001
+                    pass
             except OSError as exc:
                 log(f"对话历史保存失败: {exc}")
 
@@ -971,12 +1000,32 @@ class BuddyApp:
     # ---------------- 自动巡视线程 ----------------
 
     def _effective_gap(self) -> float:
-        """当前生效的主动看间隔：闲时（游戏离线）夹到 ≥3 分钟（用户定的最快频率），
-        游戏里用 cadence 原值。cadence.gap 原值不动，切回游戏立即生效。"""
+        """当前生效的主动看间隔：闲时夹到 ≥IDLE_MIN_GAP_SEC；min==max 时固定为该值。
+        游戏里用 cadence.gap（可调频）。"""
+        if not self._game_online() and self._idle_fixed_gap:
+            return max(self._cad_min, IDLE_MIN_GAP_SEC)
         gap = self.cadence.gap
         if not self._game_online():
             gap = max(gap, IDLE_MIN_GAP_SEC)
         return gap
+
+    def _reload_cadence_from_cfg(self) -> None:
+        """从磁盘重读 buddy_cadence（8796 reload_cadence），不重启进程。"""
+        self.cfg = cfgmod.load()
+        cad_cfg = self.cfg.get("buddy_cadence") or {}
+        pivot = float(cad_cfg.get("pivot_sec", 1200))
+        self._cad_min = float(cad_cfg.get("min_gap_sec", 60))
+        self._cad_max = float(cad_cfg.get("max_gap_sec", 43200))
+        self.cadence.min_gap = self._cad_min
+        self.cadence.max_gap = max(float(self._cad_max), self._cad_min)
+        self.cadence.pivot = pivot
+        self.cadence.gap = self.cadence._clamp(pivot)
+        self._idle_fixed_gap = self._cad_min == self._cad_max
+        self._set_activity_level(
+            str(self.cfg.get("buddy_activity_level") or "medium"), persist=False)
+        self._reschedule()
+        log(f"主动间隔已重载: 闲时固定={self._idle_fixed_gap} "
+            f"gap={fmt_gap(self._effective_gap())}")
 
     def _reschedule(self, retry_in: float | None = None) -> None:
         """重算下次主动看的时刻：默认 = 上次看 + 当前间隔；retry_in 给了 = 从现在起这么多秒后。"""
@@ -1012,7 +1061,10 @@ class BuddyApp:
     def _observe_idle_input(self, present: bool, why: str) -> None:
         """闲时按键鼠活动调频（2026-11-11 定稿）：不走「第一次变化回 pivot / 自动切中挡」——
         在动 ÷2、没在动 ×2 平滑走（键鼠离开/回来是常态，不该把间隔拍回 20 分钟）；
-        闲时 5 分钟最快下限由 _effective_gap 兜着。"""
+        闲时 5 分钟最快下限由 _effective_gap 兜着。
+        buddy_cadence min==max 时闲时固定间隔，此处不再调频。"""
+        if not self._game_online() and self._idle_fixed_gap:
+            return
         old = self.cadence.gap
         new = self.cadence.observe_simple(present)
         log(f"陪玩频率: {why} → 间隔 {fmt_gap(old)} → {fmt_gap(new)}")
@@ -1028,8 +1080,9 @@ class BuddyApp:
         """
         cad = self.cadence
         modes = [m for m, on in (("游戏里巡视", self._auto_chat_on), ("闲时看一眼", self._idle_on)) if on]
-        log(f"AI陪玩: {'+'.join(modes)}，起始每 {fmt_gap(cad.gap)}，游戏里按说过话/没说话、"
-            f"闲时按键鼠在不在动调频（挡内 ×2/÷2，第一次变化回 {fmt_gap(cad.pivot)}，直连 GLM）")
+        eff = fmt_gap(self._effective_gap())
+        fixed = "闲时固定间隔" if self._idle_fixed_gap else "闲时可调频"
+        log(f"AI陪玩: {'+'.join(modes)}，当前生效 {eff}（{fixed}），游戏里按说过话/没说话调频，直连 GLM")
         fails = 0
         while True:
             time.sleep(5.0)
@@ -1040,7 +1093,7 @@ class BuddyApp:
             if wake_status() is not None:
                 continue  # FiveM 的下一次发言由人物回复调度，避免旧巡视重复开口
             # 人回来检测：上一轮判「键鼠没在动」之后又动了 → 30s 后先看一眼，别等满长间隔
-            if (self._idle_on and not self._game_online()
+            if (self._idle_on and not self._game_online() and not self._idle_fixed_gap
                     and self.cadence.last_seen is False and not self._idle_return_pending
                     and _last_input_idle_sec() < 60):
                 self._idle_return_pending = True
@@ -1213,12 +1266,12 @@ class BuddyApp:
         self._reschedule()
         log(f"陪玩频率: 用户说话 → 间隔 {fmt_gap(old)} → {fmt_gap(new)}")
 
-    def _set_ai_buddy(self, on: bool) -> None:
+    def _set_ai_buddy(self, on: bool, *, persist: bool = True) -> None:
         """AI陪玩开关（8796 {"cmd":"ai_buddy"} ← 任务栏按钮）：关 = 自动巡视 + 闲时看一眼都停，热键照常。
 
         关掉立即闭嘴：未念的段/排队的朗读/积压的战况事件全丢（seg_gap 180s 时
         十几段能拖着播半小时），当前正在念的一句放完自然收尾（同用户开口让路）。
-        只回写 config.json 的 ai_buddy 一个键（重启后保持）。
+        persist 时只回写 config.json 的 ai_buddy 一个键；开机 --boot 拉回进程时 persist=False 不写盘。
         """
         self._ai_buddy = on
         self.cfg["ai_buddy"] = on
@@ -1230,12 +1283,14 @@ class BuddyApp:
                     self.speak_q.get_nowait()
             except queue.Empty:
                 pass
-        try:
-            cfgmod.save_key("ai_buddy", on)
-        except (OSError, ValueError) as e:
-            log(f"AI陪玩开关没存进 config.json（本次运行仍生效）: {e}")
+        if persist:
+            try:
+                cfgmod.save_key("ai_buddy", on)
+            except (OSError, ValueError) as e:
+                log(f"AI陪玩开关没存进 config.json（本次运行仍生效）: {e}")
         log(f"AI陪玩: {'开' if on else '关'}")
-        self.ui.put(("notice", "AI陪玩已开启" if on else "AI陪玩已关闭（热键照常）"))
+        if persist or on:
+            self.ui.put(("notice", "AI陪玩已开启" if on else "AI陪玩已关闭（热键照常）"))
 
     def _set_activity_level(self, level: str, persist: bool = True) -> None:
         """活跃度挡位（8796 {"cmd":"activity","level":...} ← 任务栏「活跃度」弹窗）。
@@ -1322,16 +1377,24 @@ class BuddyApp:
             seen = f"这是他正在用的窗口《{win_title}》的截图。"
         else:
             seen = "这是他的屏幕截图。"
-        prompt = (
-            "你是用户的陪玩搭档。" + seen +
+        seg_hint = (
+            "自然说 2～3 段口语即可，别写太多；"
+            if (not self._game_online() and self._idle_fixed_gap) else
             "像熟人一样自然地说个十来段口语：搭话或吐槽他正在干的事；"
+        )
+        prompt = (
+            "你是用户的陪玩搭档。" + seen + seg_hint +
             "别复述数字、别列清单、别用书面语和 markdown。"
             "输出双语行对：每段一组——「日：」开头写日语台词短句（供语音朗读），"
-            "下一行「中：」开头写它的中文字幕翻译；一次回复可以写十几组。"
+            "下一行「中：」开头写它的中文字幕翻译。"
+            + ("一次回复写 2～3 组。" if self._idle_fixed_gap and not self._game_online()
+               else "一次回复可以写十几组。")
         ) + self.voice_style
         self.jobs.put(("autochat", {
             "text": prompt, "img": img, "label": IDLE_LOOK_LABEL,
             "record_presence": False,
+            "seg_pause": (float(self.cfg.get("idle_seg_gap_sec", 0))
+                          if self._idle_fixed_gap else None),
         }))
         return True
 
@@ -1556,7 +1619,8 @@ class BuddyApp:
     def _autochat_call(self, text: str, img: str, label: str = "",
                        extra_imgs: list[str] | None = None, adaptive: bool = False,
                        record_presence: bool = True,
-                       brain_note: str | None = None) -> None:
+                       brain_note: str | None = None,
+                       seg_pause: float | None = None) -> None:
         """自动巡视 / 闲时看一眼：直连智谱 GLM（能看图），回复走现有字幕+语音管线。
 
         extra_imgs 跟在 img 后一起发（闲时看一眼的座位照），记录页只存 img；
@@ -1569,7 +1633,7 @@ class BuddyApp:
         try:
             self._ai_busy += 1
             self._autochat_call_inner(text, img, label, extra_imgs, adaptive,
-                                      record_presence, brain_note)
+                                      record_presence, brain_note, seg_pause)
         finally:
             self._ai_busy -= 1
             if label == IDLE_LOOK_LABEL:
@@ -1578,7 +1642,8 @@ class BuddyApp:
     def _autochat_call_inner(self, text: str, img: str, label: str,
                              extra_imgs: list[str] | None, adaptive: bool,
                              record_presence: bool,
-                             brain_note: str | None = None) -> None:
+                             brain_note: str | None = None,
+                             seg_pause: float | None = None) -> None:
         images = ([img] if img else []) + list(extra_imgs or [])
         model_label = ""
         origin = label or "自动巡视"
@@ -1614,7 +1679,8 @@ class BuddyApp:
             brain_idx = len(self.brain.history) - 1
         self._emit_segments(split_reply_segments(reply),
                             model_label=model_label,
-                            brain_idx=brain_idx)
+                            brain_idx=brain_idx,
+                            seg_pause=seg_pause)
         # 落盘到陪玩记录页
         try:
             from autoshots import record
@@ -1668,6 +1734,8 @@ class BuddyApp:
                         autochats.append(payload)
                     elif kind == "devin_done":
                         devin_dones.append(payload)
+                    elif kind == "cursor_done":
+                        devin_dones.append(payload)
                     elif kind == "voice_done":
                         voice_done = True
             except queue.Empty:
@@ -1675,17 +1743,35 @@ class BuddyApp:
             if not drained:
                 continue
 
-            # Devin 派遣回报：任何模式下都由陪玩 AI（BuddyBrain persona 链）
-            # 口语转述给用户；allow_devin=False 防回报回复又连锁派任务
             for d in devin_dones:
                 brief = str(d.get("result") or "").strip().replace("\n", " ")[:600]
                 status = "完成了" if d.get("ok") else "失败了"
+                worker = str(d.get("worker") or "devin").lower()
+                if worker == "cursor":
+                    prompt = (
+                        f"（Cursor回报）你之前派给 Cursor 的任务「{str(d.get('task') or '')[:80]}」{status}。"
+                        f"Cursor 的原话：{brief}\n"
+                        "用一两组日/中口语向用户转达这个结果，别逐字念任务描述。"
+                    )
+                    origin = "Cursor回报转述"
+                elif worker == "opencode":
+                    prompt = (
+                        f"（OpenCode回报）你之前派给 OpenCode 的任务「{str(d.get('task') or '')[:80]}」{status}。"
+                        f"OpenCode 的原话：{brief}\n"
+                        "用一两组日/中口语向用户转达这个结果，别逐字念任务描述。"
+                    )
+                    origin = "OpenCode回报转述"
+                else:
+                    prompt = (
+                        f"（Devin回报）你之前派给 Devin 的任务「{str(d.get('task') or '')[:80]}」{status}。"
+                        f"Devin 的原话：{brief}\n"
+                        "用一两组日/中口语向用户转达这个结果，别逐字念任务描述。"
+                    )
+                    origin = "Devin回报转述"
                 self._call(
-                    f"（Devin回报）你之前派给 Devin 的任务「{str(d.get('task') or '')[:80]}」{status}。"
-                    f"Devin 的原话：{brief}\n"
-                    "用一两组日/中口语向用户转达这个结果，别逐字念任务描述。",
-                    manual=False, requeue_on_fail=False, allow_devin=False,
-                    origin="Devin回报转述")
+                    prompt,
+                    manual=False, requeue_on_fail=False, allow_worker=False,
+                    origin=origin)
 
             # zcode/swe 是 legacy 直连模式：热键唤起绕过陪玩 AI 直接进 CLI。
             # 默认 buddy supervisor 模式不走这里——用户对话先由陪玩 AI 持有，
@@ -1704,7 +1790,7 @@ class BuddyApp:
                     self._autochat_call(p["text"], p.get("img", ""), p.get("label", ""),
                                         p.get("extra_imgs"), p.get("adaptive", False),
                                         p.get("record_presence", True),
-                                        p.get("brain_note"))
+                                        p.get("brain_note"), p.get("seg_pause"))
                 continue
 
             # 优先级：截图问话 > 文字主动 > 自动巡视 > 战况事件 > 连麦续说
@@ -1719,7 +1805,7 @@ class BuddyApp:
                 self._autochat_call(p["text"], p.get("img", ""), p.get("label", ""),
                                     p.get("extra_imgs"), p.get("adaptive", False),
                                     p.get("record_presence", True),
-                                    p.get("brain_note"))
+                                    p.get("brain_note"), p.get("seg_pause"))
 
             now = time.time()
             if self.pending_events and not self._ai_buddy:
@@ -1876,16 +1962,18 @@ class BuddyApp:
 
     def _call(self, text: str, manual: bool,
               images: list[str] | None = None, requeue_on_fail: bool = False,
-              allow_devin: bool = True, origin: str = "",
-              source: str | None = None) -> str:
+              allow_worker: bool = True, origin: str = "",
+              source: str | None = None, *, allow_devin: bool | None = None) -> str:
+        if allow_devin is not None:
+            allow_worker = allow_devin
         with self._chat_lock:
             return self._call_inner(
                 text, manual, images=images, requeue_on_fail=requeue_on_fail,
-                allow_devin=allow_devin, origin=origin, source=source)
+                allow_worker=allow_worker, origin=origin, source=source)
 
     def _call_inner(self, text: str, manual: bool,
                     images: list[str] | None = None, requeue_on_fail: bool = False,
-                    allow_devin: bool = True, origin: str = "",
+                    allow_worker: bool = True, origin: str = "",
                     source: str | None = None) -> str:
         chat_meta: dict = {}
         try:
@@ -1910,9 +1998,25 @@ class BuddyApp:
             log(f"音乐命令 {music_cmd} → {note or '失败/被拒'}")
             if note:
                 self.ui.put(("chat_note", note))
-        if allow_devin:
-            # KiraAI 式 XML 标签派遣：陪玩 AI 自己决定把开发/监控类工作交给 Devin，
-            # 标签不进字幕；完成结果经 devin_done 事件回到这里由它口语转述
+        reply, sched_note = apply_schedule_tag(reply)
+        if sched_note:
+            log(f"日程表: {sched_note}")
+            self.ui.put(("chat_note", sched_note))
+        if allow_worker and self._opencode_buddy_context:
+            from opencodetasks import extract_opencode_tasks
+
+            reply, opencode_tasks = extract_opencode_tasks(reply)
+            for ot in opencode_tasks:
+                self._dispatch_opencode(ot)
+        if allow_worker and self._cursor_buddy_context:
+            from cursortasks import extract_cursor_tasks
+
+            reply, cursor_tasks = extract_cursor_tasks(reply)
+            for ct in cursor_tasks:
+                self._dispatch_cursor(ct)
+        elif allow_worker and self._devin_buddy_context:
+            from devintasks import extract_devin_tasks
+
             reply, devin_tasks = extract_devin_tasks(reply)
             for dt in devin_tasks:
                 self._dispatch_devin(dt)
@@ -1939,7 +2043,39 @@ class BuddyApp:
             self.ui.put(("notice", f"（Devin 没派出去：{err[:60]}）"))
 
     def _devin_task_done(self, task: str, ok: bool, result: str) -> None:
-        self.jobs.put(("devin_done", {"task": task, "ok": ok, "result": result}))
+        self.jobs.put(("devin_done", {"task": task, "ok": ok, "result": result, "worker": "devin"}))
+
+    def _dispatch_opencode(self, task: str) -> None:
+        from opencodetasks import launch_opencode_task
+
+        ok, err = launch_opencode_task(
+            task, self._opencode_task_done,
+            cfg=self.cfg.get("opencode_buddy") or {}, log=log)
+        if ok:
+            log(f"陪玩 AI 派遣 OpenCode: {task[:120]}")
+            self.ui.put(("notice", f"（已派 OpenCode 后台处理：{task[:36]}{'…' if len(task) > 36 else ''}）"))
+        else:
+            log(f"OpenCode 派遣被拒: {err}")
+            self.ui.put(("notice", f"（OpenCode 没派出去：{err[:60]}）"))
+
+    def _opencode_task_done(self, task: str, ok: bool, result: str) -> None:
+        self.jobs.put(("devin_done", {"task": task, "ok": ok, "result": result, "worker": "opencode"}))
+
+    def _dispatch_cursor(self, task: str) -> None:
+        from cursortasks import launch_cursor_task
+
+        ok, err = launch_cursor_task(
+            task, self._cursor_task_done,
+            cursor_cfg=cfgmod.cursor_buddy_cfg(self.cfg), log=log)
+        if ok:
+            log(f"陪玩 AI 派遣 Cursor: {task[:120]}")
+            self.ui.put(("notice", f"（已派 Cursor 后台处理：{task[:36]}{'…' if len(task) > 36 else ''}）"))
+        else:
+            log(f"Cursor 派遣被拒: {err}")
+            self.ui.put(("notice", f"（Cursor 没派出去：{err[:60]}）"))
+
+    def _cursor_task_done(self, task: str, ok: bool, result: str) -> None:
+        self.jobs.put(("cursor_done", {"task": task, "ok": ok, "result": result, "worker": "cursor"}))
 
     def _next_sub_id(self) -> int:
         with self._sub_seq_lock:
@@ -1948,7 +2084,8 @@ class BuddyApp:
 
     def _emit_segments(self, segments: list[tuple[str, str]], *,
                        model_label: str = "", source: str | None = None,
-                       brain_idx: int | None = None) -> int:
+                       brain_idx: int | None = None,
+                       seg_pause: float | None = None) -> int:
         """AI 一次多段回复：逐段上字幕+朗读。只把第一段排进 speak_q，其余进
         _seg_pending，_tts_worker 每读完一段排下一段（speak_q 串行天然保序）。
         字幕事件由 worker 在轮到该段朗读时才发（字幕和读的时候一起出现，
@@ -1969,16 +2106,18 @@ class BuddyApp:
                 for old in sorted(self._airing)[:-40]:
                     self._airing.pop(old, None)
             self._rewrite_airing_history(grp)
+        pause = seg_pause
         for zh, ja in segs[1:]:
             self._seg_pending.append(
                 {"zh": zh, "ja": ja, "model": model_label, "source": source,
-                 "grp": grp})
+                 "grp": grp, "seg_pause": pause})
         zh, ja = segs[0]
         sub_id = self._next_sub_id()
         if model_label:
             self._last_model = model_label
         self.speak_q.put({"sub_id": sub_id, "ja": ja, "zh": zh,
-                          "model": model_label, "source": source, "grp": grp})
+                          "model": model_label, "source": source, "grp": grp,
+                          "seg_pause": pause})
         return sub_id
 
     def _rewrite_airing_history(self, grp: int) -> None:
@@ -2027,6 +2166,7 @@ class BuddyApp:
                 source = item.get("source")
                 seconds = item.get("seconds")
                 grp = item.get("grp")
+                seg_pause = item.get("seg_pause")
             else:  # 兼容旧 (sub_id, ja) 元组
                 sub_id, text = item
                 zh, model, source, seconds, grp = "", "", None, None, None
@@ -2034,18 +2174,41 @@ class BuddyApp:
             # 合成期间屏幕空着，不再出现字幕比语音早几秒的情况
             shown = threading.Event()
 
+            audio_id_holder: dict[str, str | None] = {"id": None}
+
             def _show(sid=sub_id, z=zh, t=text, m=model, src=source, sec=seconds,
                       g=grp):
                 shown.set()
                 self._mark_aired(g, z, t)  # 字幕上屏 = 用户算看到了，回写进历史
+                try:
+                    import mobilefanout
+
+                    mobilefanout.publish_subtitle(
+                        zh=z, ja=t, sub_id=sid, model=m, source=src,
+                        audio_id=audio_id_holder.get("id"), wait_voice=bool(t))
+                except Exception:  # noqa: BLE001
+                    pass
                 self.ui.put(("text", {"text": z, "sub_id": sid,
                                       "wait_voice": bool(t), "model": m,
                                       "source": src, "seconds": sec}))
 
+            wav_bytes = None
+            if text:
+                try:
+                    wav_bytes = self.speaker.fetch_wav(text)
+                    if wav_bytes:
+                        audio_id_holder["id"] = mobilefanout.store_audio(wav_bytes)
+                except Exception:  # noqa: BLE001
+                    wav_bytes = None
+
             # 息屏/锁屏中不念（screen_pause）：正在念的念完，排队的跳过；
             # sub_timer + voice_done 照发，字幕照常定时收起、连麦节拍不断
-            spoken = bool(text) and self._screen_awake \
-                and self.speaker.speak(text, on_start=_show)
+            spoken = False
+            if text and self._screen_awake:
+                if wav_bytes:
+                    spoken = self.speaker.speak_wav(wav_bytes, on_start=_show)
+                else:
+                    spoken = self.speaker.speak(text, on_start=_show)
             if not shown.is_set():
                 # 全 provider 失败/没语音行/息屏跳过：字幕模式照样上屏（sub_timer 收）
                 _show()
@@ -2056,9 +2219,10 @@ class BuddyApp:
                 # 多段回复：这段读完排下一段（字幕+朗读）；整组读完才发
                 # voice_done（连麦续说按整组算一拍）。本段字幕由下段 text 顶掉。
                 if self._screen_awake:
-                    # 每念完/显示完一小句停 seg_gap 再换段（用户定的节拍；
-                    # 息屏锁屏没人看/听，直接跳过不拖时间）
-                    time.sleep(float(self.cfg.get("seg_gap_sec", 10) or 0))
+                    # 每念完/显示完一小句停 seg_gap 再换段（闲时固定间隔可用 seg_pause=0）
+                    if seg_pause is None:
+                        seg_pause = self.cfg.get("seg_gap_sec", 10)
+                    time.sleep(max(0.0, float(seg_pause or 0)))
                 try:
                     seg = self._seg_pending.popleft()
                 except IndexError:  # 关掉/用户打断时 _seg_pending 刚被清空
@@ -2069,7 +2233,8 @@ class BuddyApp:
                                       "zh": seg["zh"],
                                       "model": seg.get("model", ""),
                                       "source": seg.get("source"),
-                                      "grp": seg.get("grp")})
+                                      "grp": seg.get("grp"),
+                                      "seg_pause": seg.get("seg_pause")})
                     continue
             if spoken:
                 # 读完了 → 关这条字幕，并通知连麦循环读取最新战况继续生成
@@ -2124,6 +2289,9 @@ class BuddyApp:
                 # 任务栏「活跃度」弹窗：{"cmd":"activity","level":"high|medium|low"}（旧 auto 按中挡）
                 self._set_activity_level(str(msg.get("level", "")))
                 continue
+            if cmd == "reload_cadence":
+                self._reload_cadence_from_cfg()
+                continue
             if cmd == "tell":
                 # 外部事件交给 AI 组织语言：{"cmd":"tell","text":"事件描述"}
                 # 与用户手动输入同一路（→ BuddyBrain/ZCode → 回复字幕+朗读）。
@@ -2157,6 +2325,24 @@ class BuddyApp:
                         "text": prompt, "img": "", "label": "B站消息",
                         "record_presence": False,
                         "brain_note": f"用户B站收到新消息：{bili_text}",
+                    }))
+                continue
+            if cmd == "email_msg":
+                # chat-proxy 163 邮箱 IMAP 监听：{"cmd":"email_msg","text":"摘要"}
+                email_text = str(msg.get("text") or "")
+                if email_text:
+                    prompt = (
+                        "你是用户的陪玩搭档。用户的网易邮箱刚收到新邮件，内容如下：\n"
+                        f"{email_text}\n"
+                        "像熟人一样用口语提醒用户：谁发的、主题大概啥；一两句说完别啰嗦；"
+                        "别提正文细节（你没看正文）；别用书面语、括号注释和 markdown。"
+                        "回复只写一段：「日：」开头写日语台词短句（供语音朗读），"
+                        "下一行「中：」开头写它的中文字幕翻译。"
+                    ) + self.voice_style
+                    self.jobs.put(("autochat", {
+                        "text": prompt, "img": "", "label": "163邮件",
+                        "record_presence": False,
+                        "brain_note": f"用户收到新邮件：{email_text}",
                     }))
                 continue
             if cmd == "chat_input":
@@ -2286,7 +2472,9 @@ def main() -> None:
     if not cfgmod.load().get("enabled", True):
         log("config enabled=false，不启动")
         return
-    opening = " ".join(sys.argv[1:]).strip()
+    raw_args = sys.argv[1:]
+    boot = "--boot" in raw_args
+    opening = " ".join(a for a in raw_args if a != "--boot").strip()
     srv = socket.socket()
     try:
         srv.bind(("127.0.0.1", GB_PORT))
@@ -2297,7 +2485,7 @@ def main() -> None:
             forward_to_running(opening)
         return
     ensure_overlay()
-    BuddyApp(opening, srv).run()
+    BuddyApp(opening, srv, boot=boot).run()
 
 
 if __name__ == "__main__":

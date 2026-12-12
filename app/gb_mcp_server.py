@@ -10,6 +10,8 @@ MHW 是内存直读没有状态文件，这里看不到（返回说明）。
   latest_shot  最新一张巡视截图（MCP image 内容）+ 台词
   devin_progress 本机 Devin 会话进度 + 四足爬楼训练摘要
   quadruped_training(_control) 查/后台启动四足爬楼梯训练
+  opencode_task  把任务派给本机 OpenCode（opencode-dashboard 8819）并等结果
+  music_state/music_cmd 听歌房音乐
 
 协议：MCP stdio（换行分隔 JSON-RPC 2.0），手写实现零第三方依赖。
 """
@@ -210,6 +212,35 @@ def tool_latest_shot(_: dict) -> list[dict]:
     return content
 
 
+def tool_opencode_task(args: dict) -> list[dict]:
+    """派一个任务给本机 OpenCode（opencode-dashboard 8819），同步等结果。"""
+    import opencodetasks
+
+    task = str(args.get("task") or "").strip()
+    if not task:
+        return [{"type": "text", "text": "task 不能为空"}]
+    timeout = max(30, min(int(args.get("timeout_sec") or 600), 3600))
+    try:
+        cfg = _cfg().get("opencode_buddy") or {}
+    except Exception:  # noqa: BLE001
+        cfg = {}
+    if not isinstance(cfg, dict):
+        cfg = {}
+    try:
+        reply = opencodetasks.run_opencode_task(
+            opencodetasks.build_dispatch_prompt(task),
+            cwd=str(args.get("cwd") or cfg.get("cwd") or opencodetasks.DEFAULT_CWD),
+            url=str(cfg.get("url") or opencodetasks.DEFAULT_URL),
+            dashboard_dir=str(cfg.get("dashboard_dir") or opencodetasks.DEFAULT_DASHBOARD_DIR),
+            model=str(cfg.get("model") or ""),
+            timeout_sec=timeout,
+            log=lambda _m: None,
+        )
+    except Exception as e:  # noqa: BLE001
+        return [{"type": "text", "text": f"OpenCode 任务失败：{e}"}]
+    return [{"type": "text", "text": reply}]
+
+
 TOOLS = [
     {
         "name": "game_state",
@@ -266,6 +297,18 @@ TOOLS = [
                         },
                         "required": ["action"]},
     },
+    {
+        "name": "opencode_task",
+        "description": "把一项开发/查仓库任务派给本机 OpenCode（opencode-dashboard 8819，全新干净会话），同步等它做完并返回中文总结；任务要自包含（它看不到当前对话）",
+        "inputSchema": {"type": "object",
+                        "properties": {
+                            "task": {"type": "string", "description": "自包含的任务描述：仓库路径/现象/目标"},
+                            "cwd": {"type": "string", "description": "工作目录，默认 E:/code"},
+                            "timeout_sec": {"type": "integer",
+                                            "description": "最多等多少秒，默认 600，上限 3600"},
+                        },
+                        "required": ["task"]},
+    },
 ]
 
 
@@ -286,6 +329,8 @@ def _dispatch(name: str, args: dict) -> list[dict]:
         return tool_music_state(args)
     if name == "music_cmd":
         return tool_music_cmd(args)
+    if name == "opencode_task":
+        return tool_opencode_task(args)
     raise KeyError(name)
 
 

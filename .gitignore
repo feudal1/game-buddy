@@ -18,3 +18,8 @@ app/devinwatch.log
 overlay/GameBuddyOverlay.exe
 app/topics.json
 app/llm_usage.jsonl
+app/mobile_audio/
+android/out/
+android/*.apk
+android/*.idsig
+android/gamebuddy.keystore

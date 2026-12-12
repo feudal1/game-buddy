@@ -20,6 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from aiclient import AIOnlineError, split_reply_segments
 from devintasks import extract_devin_tasks
 from musicctl import extract_music_cmd, run_music_action
+from schedulectl import apply_schedule_tag
 from topics import extract_topic_cmds
 
 AUTO_TICK_SEC = 180      # 无事件时多久自主说一句（2026-11-04 由 45s 调大：说话太频繁）
@@ -463,14 +464,35 @@ def _handle_state_locked(buddy, state: dict) -> dict:
         _log(f"aiped 音乐命令 {music_cmd} → {note or '失败/被拒'}")
         if note:
             buddy.ui.put(("chat_note", note))
-    # 游戏内对话（含 feudalworld/gta5-story/fivem）同样允许陪玩 AI 派遣 Devin；
-    # 剥离标签后再下发字幕，完成回报统一走 main 的 devin_done → BuddyBrain 转述
-    reply, devin_tasks = extract_devin_tasks(reply)
-    for _dt in devin_tasks:
-        try:
-            buddy._dispatch_devin(_dt)
-        except Exception as _e:  # noqa: BLE001
-            _log(f"aiped 派遣 Devin 失败: {_e}")
+    reply, sched_note = apply_schedule_tag(reply)
+    if sched_note:
+        _log(f"aiped 日程表: {sched_note}")
+        buddy.ui.put(("chat_note", sched_note))
+    if getattr(buddy, "_opencode_buddy_context", False):
+        from opencodetasks import extract_opencode_tasks
+
+        reply, opencode_tasks = extract_opencode_tasks(reply)
+        for _ot in opencode_tasks:
+            try:
+                buddy._dispatch_opencode(_ot)
+            except Exception as _e:  # noqa: BLE001
+                _log(f"aiped 派遣 OpenCode 失败: {_e}")
+    if getattr(buddy, "_cursor_buddy_context", False):
+        from cursortasks import extract_cursor_tasks
+
+        reply, cursor_tasks = extract_cursor_tasks(reply)
+        for _ct in cursor_tasks:
+            try:
+                buddy._dispatch_cursor(_ct)
+            except Exception as _e:  # noqa: BLE001
+                _log(f"aiped 派遣 Cursor 失败: {_e}")
+    elif getattr(buddy, "_devin_buddy_context", False):
+        reply, devin_tasks = extract_devin_tasks(reply)
+        for _dt in devin_tasks:
+            try:
+                buddy._dispatch_devin(_dt)
+            except Exception as _e:  # noqa: BLE001
+                _log(f"aiped 派遣 Devin 失败: {_e}")
     reply, topic_notes = extract_topic_cmds(reply)
     for _tn in topic_notes:
         _log(f"话题台账: {_tn}")

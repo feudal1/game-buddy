@@ -705,6 +705,18 @@ def main() -> None:
         assert "data:image/jpeg;base64" not in json.dumps(detail, ensure_ascii=False), "图片 base64 不应进监控"
         labels = [p["label"] for p in detail["composition"]["system_parts"]]
         assert any("人设" in x or "格式" in x or "口风" in x for x in labels), labels
+        import mobilefanout
+
+        mobilefanout.publish_subtitle(zh="手机字幕", ja="テスト", sub_id=9, audio_id="")
+        poll = json.loads(_ureq.urlopen(
+            f"http://127.0.0.1:{port2}/api/mobile/poll?since=0&wait=0", timeout=10).read())
+        assert any(e.get("zh") == "手机字幕" for e in poll.get("events", [])), poll
+        aid = mobilefanout.store_audio(b"RIFF" + b"\x00" * 40)
+        assert aid and mobilefanout.read_audio(aid), aid
+        wav_http = _ureq.urlopen(
+            f"http://127.0.0.1:{port2}/api/mobile/audio/{aid}", timeout=10).read()
+        assert wav_http.startswith(b"RIFF"), wav_http[:8]
+
         srv2.shutdown()
 
         # 3.14) 闲时看一眼：假舵机板（/snap /move）+ 半路断连重试 + busy/掉线错误路径
@@ -1061,6 +1073,46 @@ def main() -> None:
     bad_ok, bad_err = devintasks.launch_devin_task("", lambda *a: None, log=lambda _m: None)
     assert not bad_ok and bad_err
 
+    # opencodetasks：<opencode> 标签抽取 + 后台派遣（mock run_opencode_task，不真呼叫）
+    import opencodetasks
+
+    clean, oc_tasks = opencodetasks.extract_opencode_tasks(
+        "日：見てきます。\n中：我去看看。\n<opencode>去 E:/code/game-buddy 查 selftest 失败原因</opencode>")
+    assert "<opencode>" not in clean and "我去看看" in clean, clean
+    assert oc_tasks == ["去 E:/code/game-buddy 查 selftest 失败原因"], oc_tasks
+    no_task_clean, no_tasks = opencodetasks.extract_opencode_tasks("日：はい。\n中：好的。")
+    assert not no_tasks and no_task_clean.strip().startswith("日："), (no_task_clean, no_tasks)
+
+    oc_done = []
+    with patch("opencodetasks.run_opencode_task",
+               return_value="查完了，是缓存没清") as run_oc:
+        ok, err = opencodetasks.launch_opencode_task(
+            "测试 OpenCode 任务", lambda t, o, r: oc_done.append((t, o, r)),
+            cfg={"url": "http://127.0.0.1:1", "cwd": "E:/code"},
+            log=lambda _m: None)
+        assert ok, err
+        deadline = time.time() + 5
+        while not oc_done and time.time() < deadline:
+            time.sleep(0.02)
+        assert oc_done and oc_done[0][1] is True and "缓存" in oc_done[0][2], oc_done
+        sent_prompt = run_oc.call_args[0][0]
+        assert "委派" in sent_prompt and "转述给用户" in sent_prompt, sent_prompt[:300]
+    assert opencodetasks.active_count() == 0
+    bad_oc_ok, bad_oc_err = opencodetasks.launch_opencode_task(
+        "", lambda *a: None, log=lambda _m: None)
+    assert not bad_oc_ok and bad_oc_err
+
+    # OpenCode 派遣规则随配置开关；关掉时 system 里不该出现
+    import config as _oc_cfgmod
+
+    assert any(p["key"] == "opencode_rules"
+               for p in BuddyBrain(url, "测试人设")._system_parts(None))
+    assert not any(p["key"] == "opencode_rules"
+                   for p in BuddyBrain(url, "测试人设", opencode_context=False)._system_parts(None))
+    assert _oc_cfgmod.opencode_buddy_context_enabled({"opencode_buddy": {"context": False}}) is False
+    assert _oc_cfgmod.opencode_buddy_context_enabled({"opencode_buddy": {"context": True}}) is True
+    assert _oc_cfgmod.opencode_buddy_context_enabled({}) is True
+
     # topics：话题台账开/停/续/结/记 + 「题：」行抽取（临时 STORE，不碰真台账）
     import topics as _topics
 
@@ -1090,6 +1142,24 @@ def main() -> None:
             assert not r3 and "好的" in c3
         finally:
             _topics.STORE = old_store
+
+    import schedulectl as _sched
+
+    sample = (
+        "日：わかりました。\n中：好，我帮你排今天。\n"
+        '<schedule>{"date":"2026-01-01","summary":"测试","items":'
+        '[{"start":"09:00","end":"10:00","title":"学习","category":"study"}]}</schedule>'
+    )
+    clean, data = _sched.extract_schedule_tag(sample)
+    assert "<schedule>" not in clean and "好，我帮你排" in clean, clean
+    assert data and data.get("date") == "2026-01-01", data
+    norm = _sched.normalize_schedule(data, "2026-01-01")
+    assert norm["generatedBy"] == "game-buddy" and len(norm["items"]) == 1, norm
+    merged = _sched.merge_preserve_done(
+        [{"start": "09:00", "title": "学习", "done": True}],
+        [{"start": "09:00", "title": "学习", "category": "study"}],
+    )
+    assert merged[0].get("done") is True, merged
 
     # devinwatch：训练结果扫描、进程归类、状态文案（不真启动训练、不读真实 sessions.db）
     import sqlite3
@@ -1386,7 +1456,6 @@ def main() -> None:
 
     tool_names = {t["name"] for t in gb_mcp_server.TOOLS}
     assert {"devin_progress", "quadruped_training", "quadruped_training_control"} <= tool_names
-
 
     # QQ/微信这类远端调用只回一句，不许触发主动巡视调频（用户 2026-12-12 要求）。
     # 不实例化窗口：直接用假的 self 调 BuddyApp.web_chat。

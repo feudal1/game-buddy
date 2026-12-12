@@ -90,6 +90,8 @@ def _classify_line(line: str) -> str:
         return "用户热键输入"
     if s.startswith("（战况）"):
         return "本地战况事件"
+    if s.startswith("（Cursor回报）"):
+        return "Cursor 任务回报"
     if s.startswith("（Devin回报）"):
         return "Devin 任务回报"
     if s.startswith("（接着聊）"):
@@ -174,6 +176,8 @@ def analyze_user_parts(user_text: str, format_tail: str = "",
 
 def guess_origin(user_text: str, images: list[str] | None = None, kind: str = "") -> str:
     s = str(user_text or "").lstrip()
+    if s.startswith("（Cursor回报）"):
+        return "Cursor回报转述"
     if s.startswith("（Devin回报）"):
         return "Devin回报转述"
     if s.startswith("（用户说）"):

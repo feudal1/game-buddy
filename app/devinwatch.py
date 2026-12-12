@@ -1197,6 +1197,9 @@ def standalone_main() -> int:
     except Exception as e:  # noqa: BLE001
         print(f"devinwatch config load failed: {e}", file=sys.stderr)
         cfg = {}
+    dw = cfg.get("devin_watch") or {}
+    if not dw.get("enabled", True):
+        return 0
     log_path = APP_DIR / "devinwatch.log"
 
     def log(msg: str) -> None:

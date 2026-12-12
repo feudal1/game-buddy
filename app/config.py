@@ -30,6 +30,34 @@ DEFAULTS: dict[str, Any] = {
     # quadruped-stairs 训练日志/进程；停了先等 stop_grace_sec 排除换轮空档，
     # 再呼叫一次 Devin(SWE) 去检查并后台续训，Devin 失败时本地直接续跑兜底。
     # 冷却/每日上限防止烧额度；ts-assistant 也会常驻拉起独立看守进程。
+    # 陪玩 AI 每轮 system 是否注入 Devin 看守近况 + 派遣规则，并解析 <devin> 标签。
+    # false = 不进上下文、不派 Devin（没订阅时关；恢复订阅后改 true 即可）。
+    "devin_buddy": {
+        "context": True,
+    },
+    # 陪玩派 Cursor Agent（<cursor> 标签）；干活走本机 agent CLI + 套餐额度，不走 wawa 中转。
+    "cursor_buddy": {
+        "context": False,
+        "cwd": "E:/code",
+        "model": "composer-2.5-fast",
+        "cli": "agent",
+        "timeout_sec": 1800,
+        "api_key_file": "",
+    },
+    # 陪玩派 OpenCode（<opencode> 标签）：走兄弟仓库 opencode-dashboard 的 8819
+    # （@opencode/sdk 进程内托管），没起时 game-buddy 自己 node server.mjs 拉起。
+    # model 空 = 用 dashboard 的默认模型（当前 opencode-go/deepseek-v4.1-flash）。
+    "opencode_buddy": {
+        "context": True,
+        "url": "http://127.0.0.1:8819",
+        "dashboard_dir": "E:/code/opencode-dashboard",
+        "cwd": "E:/code",
+        "model": "",
+        "task_timeout_sec": 1800,
+        "poll_sec": 3,
+    },
+    # plainCompletion 点名模型（如 wawa 的 gpt-6.1-terra）；空 = 供应商链默认，可能回退到 sol。
+    "chat_model": "",
     "devin_watch": {
         "enabled": True,
         "auto_restart": True,
@@ -65,7 +93,7 @@ DEFAULTS: dict[str, Any] = {
     "min_auto_interval_sec": 180,
     # AI陪玩总开关：false = 不主动说话（自动巡视 + 闲时看一眼都停），热键照常。
     # 任务栏「AI陪玩」按钮经 8796 {"cmd":"ai_buddy","on":...} 切换，切换后只回写这一个键
-    "ai_buddy": True,
+    "ai_buddy": False,
     # 息屏/锁屏联动（app/screenwatch.py）：显示器灭（超时息屏/息屏按钮/合盖）
     # 或锁屏 = 用户不在，主动陪玩整轮暂停（巡视/闲时看一眼/朗读/连麦续说，
     # 机器人板跟着休眠）；亮屏/解锁 30 秒后先看一眼恢复。false = 不管屏幕照常跑
@@ -184,6 +212,40 @@ def save(cfg: dict[str, Any]) -> None:
     CONFIG_PATH.write_text(
         json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8"
     )
+
+
+def devin_buddy_context_enabled(cfg: dict[str, Any]) -> bool:
+    """陪玩 AI 是否注入 Devin 相关 system 上下文并允许 <devin> 派遣。"""
+    raw = cfg.get("devin_buddy")
+    if isinstance(raw, dict):
+        return bool(raw.get("context", True))
+    return True
+
+
+def cursor_buddy_context_enabled(cfg: dict[str, Any]) -> bool:
+    """陪玩 AI 是否注入 Cursor 派遣规则并解析 <cursor> 标签。"""
+    raw = cfg.get("cursor_buddy")
+    if isinstance(raw, dict):
+        return bool(raw.get("context", False))
+    return False
+
+
+def cursor_buddy_cfg(cfg: dict[str, Any]) -> dict[str, Any]:
+    raw = cfg.get("cursor_buddy")
+    return dict(raw) if isinstance(raw, dict) else {}
+
+
+def opencode_buddy_context_enabled(cfg: dict[str, Any]) -> bool:
+    """陪玩 AI 是否注入 OpenCode 派遣规则并解析 <opencode> 标签。"""
+    raw = cfg.get("opencode_buddy")
+    if isinstance(raw, dict):
+        return bool(raw.get("context", True))
+    return True
+
+
+def opencode_buddy_cfg(cfg: dict[str, Any]) -> dict[str, Any]:
+    raw = cfg.get("opencode_buddy")
+    return dict(raw) if isinstance(raw, dict) else {}
 
 
 def save_key(key: str, value: Any) -> None:

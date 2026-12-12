@@ -6,18 +6,23 @@
 接口：GET /api/entries（JSON）· GET /img/<文件名>（JPEG）
       GET /api/idle-cam（闲时看一眼倒计时状态，main 注入 provider；给任务栏显示用）
       GET /api/chat-history?source=&limit=（对话正本 chat_history.jsonl，给工作助手网页用）
+      GET /api/mobile/events?since=（SSE 增量；长轮询 GET /api/mobile/poll?since=&wait=）
+      GET /api/mobile/audio/<id>（单段 WAV，供手机播放）
       GET /api/context-monitor · GET /api/context-monitor/<id>（上下文构成监控）
 """
 from __future__ import annotations
 
 import base64
 import json
+import queue
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Callable
 from urllib.parse import parse_qs
+
+import mobilefanout
 
 DIR = Path(__file__).with_name("autoshots")
 HISTORY = DIR / "history.json"
@@ -445,6 +450,50 @@ def _make_handler():
                     body = json.dumps(chat_history(src, lim),
                                       ensure_ascii=False).encode("utf-8")
                     self._reply(200, "application/json; charset=utf-8", body)
+                elif path == "/api/mobile/poll":
+                    params = parse_qs(query)
+                    try:
+                        since = int((params.get("since") or ["0"])[0])
+                    except ValueError:
+                        since = 0
+                    try:
+                        wait = float((params.get("wait") or ["25"])[0])
+                    except ValueError:
+                        wait = 25.0
+                    wait = max(0.5, min(wait, 55.0))
+                    mobilefanout.touch_listener()
+                    rows = mobilefanout.events_since(since)
+                    if not rows and wait > 0:
+                        sub = mobilefanout.subscribe()
+                        try:
+                            mobilefanout.touch_listener()
+                            t0 = time.time()
+                            while time.time() - t0 < wait:
+                                try:
+                                    ev = sub.get(timeout=min(2.0, wait))
+                                    if int(ev.get("seq") or 0) > since:
+                                        break
+                                except queue.Empty:
+                                    pass
+                            rows = mobilefanout.events_since(since)
+                        finally:
+                            mobilefanout.unsubscribe(sub)
+                    body = json.dumps({"events": rows}, ensure_ascii=False).encode("utf-8")
+                    self._reply(200, "application/json; charset=utf-8", body)
+                elif path == "/api/mobile/events":
+                    params = parse_qs(query)
+                    try:
+                        since = int((params.get("since") or ["0"])[0])
+                    except ValueError:
+                        since = 0
+                    self._mobile_sse(since)
+                elif path.startswith("/api/mobile/audio/"):
+                    aid = path.rsplit("/", 1)[-1]
+                    data = mobilefanout.read_audio(aid)
+                    if not data:
+                        self._reply(404, "text/plain", b"not found")
+                    else:
+                        self._reply(200, "audio/wav", data)
                 elif path == "/api/person-labels":
                     body = json.dumps(person_label_stats(), ensure_ascii=False).encode("utf-8")
                     self._reply(200, "application/json; charset=utf-8", body)
@@ -499,6 +548,33 @@ def _make_handler():
 
         def do_POST(self):  # noqa: N802
             path, _, _query = self.path.partition("?")
+            if path == "/api/mobile/tts":
+                try:
+                    length = int(self.headers.get("Content-Length") or "0")
+                    raw = self.rfile.read(length) if length else b"{}"
+                    payload = json.loads(raw.decode("utf-8") or "{}")
+                    text = str(payload.get("text") or payload.get("ja") or "").strip()
+                    if not text:
+                        raise ValueError("缺少 text/ja")
+                    from config import load
+                    from tts import Speaker
+
+                    wav = Speaker((load() or {}).get("tts") or {}).fetch_wav(text)
+                    if not wav:
+                        body = json.dumps({"ok": False, "error": "合成失败"}, ensure_ascii=False).encode("utf-8")
+                        self._reply(503, "application/json; charset=utf-8", body)
+                        return
+                    aid = mobilefanout.store_audio(wav)
+                    body = json.dumps({"ok": True, "audio_id": aid or ""},
+                                      ensure_ascii=False).encode("utf-8")
+                    self._reply(200, "application/json; charset=utf-8", body)
+                except (ValueError, json.JSONDecodeError) as e:
+                    body = json.dumps({"ok": False, "error": str(e)}, ensure_ascii=False).encode("utf-8")
+                    self._reply(400, "application/json; charset=utf-8", body)
+                except Exception as e:  # noqa: BLE001
+                    body = json.dumps({"ok": False, "error": str(e)}, ensure_ascii=False).encode("utf-8")
+                    self._reply(500, "application/json; charset=utf-8", body)
+                return
             if path != "/api/chat":
                 self._reply(404, "text/plain", b"not found")
                 return
@@ -547,6 +623,42 @@ def _make_handler():
 
         def log_message(self, *a):  # 静音
             pass
+
+        def _mobile_sse(self, since: int) -> None:
+            mobilefanout.touch_listener()
+            sub = mobilefanout.subscribe()
+            try:
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                self.send_header("Cache-Control", "no-cache")
+                self.send_header("Connection", "keep-alive")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                backlog = mobilefanout.events_since(since)
+                for row in backlog:
+                    chunk = ("data: " + json.dumps(row, ensure_ascii=False) + "\n\n").encode("utf-8")
+                    self.wfile.write(chunk)
+                    since = max(since, int(row.get("seq") or 0))
+                self.wfile.flush()
+                while True:
+                    try:
+                        ev = sub.get(timeout=20.0)
+                    except queue.Empty:
+                        mobilefanout.touch_listener()
+                        self.wfile.write(b": hb\n\n")
+                        self.wfile.flush()
+                        continue
+                    seq = int(ev.get("seq") or 0)
+                    if seq <= since:
+                        continue
+                    since = seq
+                    chunk = ("data: " + json.dumps(ev, ensure_ascii=False) + "\n\n").encode("utf-8")
+                    self.wfile.write(chunk)
+                    self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                pass
+            finally:
+                mobilefanout.unsubscribe(sub)
 
     return Handler
 

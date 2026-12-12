@@ -16,6 +16,9 @@ import time
 from pathlib import Path
 from typing import Callable
 
+# 状态文件 mtime 超过此秒数未刷新 → 视为游戏未在跑（读盘旧 JSON 不算上线）
+STALE_SEC = 20.0
+
 # 会触发 AI 主动吐槽的事件；special_down 太频繁，只进摘要不触发
 NOTABLE = {
     "tank_spawn", "tank_down", "witch_killed", "incap", "revive",
@@ -97,7 +100,16 @@ class Watcher(threading.Thread):
         data = self._load()
         if data is None:
             # 文件没更新/不存在 → 判定下线
-            if self._online and time.time() - self._mtime > 20:
+            if self._online and time.time() - self._mtime > STALE_SEC:
+                self._online = False
+                self._seen_first = False
+                self.on_offline()
+            return
+
+        # 磁盘上很久没刷新的 JSON（游戏未开、上次存档）不能当「在线」
+        if time.time() - self._mtime > STALE_SEC:
+            self.state = data
+            if self._online:
                 self._online = False
                 self._seen_first = False
                 self.on_offline()

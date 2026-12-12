@@ -42,5 +42,5 @@ if (-not $pythonw) {
   exit 0
 }
 
-Start-Process -FilePath $pythonw.Source -ArgumentList 'app\main.py' -WorkingDirectory $PSScriptRoot -WindowStyle Hidden | Out-Null
+Start-Process -FilePath $pythonw.Source -ArgumentList 'app\main.py', '--boot' -WorkingDirectory $PSScriptRoot -WindowStyle Hidden | Out-Null
 Write-Status 'game-buddy launched'
