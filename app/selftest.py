@@ -1387,6 +1387,35 @@ def main() -> None:
     tool_names = {t["name"] for t in gb_mcp_server.TOOLS}
     assert {"devin_progress", "quadruped_training", "quadruped_training_control"} <= tool_names
 
+
+    # QQ/微信这类远端调用只回一句，不许触发主动巡视调频（用户 2026-12-12 要求）。
+    # 不实例化窗口：直接用假的 self 调 BuddyApp.web_chat。
+    import types
+    import main as gb_main
+
+    gb_main.log = lambda *_a, **_k: None  # 别往真实 game_buddy.log 写测试行
+
+    class _WebChatStub:
+        def __init__(self):
+            self.spoke = 0
+            self.ui = types.SimpleNamespace(put=lambda *_a, **_k: None)
+            self.brain = types.SimpleNamespace(last_model_label="")
+
+        def _user_spoke(self):
+            self.spoke += 1
+
+        def _call(self, *_a, **_k):
+            return "日：はい\n中：在的"
+
+    for remote in ("qq", "wechat"):
+        stub = _WebChatStub()
+        out = gb_main.BuddyApp.web_chat(stub, {"text": "在吗", "source": remote})
+        assert out.get("ok") is True and stub.spoke == 0, (remote, stub.spoke, out)
+        assert out.get("reply") == "在的", (remote, out)
+    stub = _WebChatStub()
+    out = gb_main.BuddyApp.web_chat(stub, {"text": "在吗", "source": "webchat"})
+    assert out.get("ok") is True and stub.spoke == 1, (stub.spoke, out)
+
     print("SELFTEST OK")
 
 

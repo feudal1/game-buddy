@@ -54,6 +54,9 @@ HK_INPUT, HK_SNIP = 1, 2
 IDLE_MIN_GAP_SEC = 180.0  # 闲时（没玩游戏）最快每 3 分钟看一眼；游戏里不设此下限
 SUB_LINGER_MS = 5000      # 语音读完后字幕多停 5 秒再收（别跟语音同步消失）
 IDLE_PRESENT_SEC = 300.0  # 闲时判人在：距上次键鼠输入 < 5 分钟算「在用电脑」
+# 远端渠道（QQ 机器人 / 微信客服）只回这一句：不喂主动巡视节奏、不调活跃度、不清朗读队列。
+# 用户 2026-12-12 要求：QQ 调陪玩不要“开启心跳”（主动巡视/闲时看一眼的调频）。
+REMOTE_CHAT_SOURCES = ("qq", "wechat")
 
 
 def log(msg: str) -> None:
@@ -1440,7 +1443,12 @@ class BuddyApp:
         if images and text:
             shown_text = f"（截图）{text}"
         self.ui.put(("chat_user", {"text": shown_text, "source": source}))
-        self._user_spoke()
+        if source in REMOTE_CHAT_SOURCES:
+            # 人可能不在电脑前：QQ/微信只是远程问一句，别让这条消息把陪玩节奏带起来
+            # （不改活跃度/间隔、不重排下次巡视，也不清桌面上正在读的段）。
+            log(f"{origin_label} 消息：只回复，不调整主动巡视节奏")
+        else:
+            self._user_spoke()
         if text:
             prompt = f"{prompt_head}{text}"
             if images:
