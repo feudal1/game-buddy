@@ -293,7 +293,8 @@ class BuddyBrain:
     def __init__(self, chat_url: str, persona: str, reset_minutes: int = 60,
                  provider: str = "free", voice_style: str = "",
                  devin_context: bool = True, cursor_context: bool = False,
-                 chat_model: str = "", opencode_context: bool = True):
+                 chat_model: str = "", opencode_context: bool = True,
+                 sticker_context: bool = True):
         self.chat_url = chat_url
         self.persona = persona
         self.provider = provider
@@ -301,6 +302,7 @@ class BuddyBrain:
         self.devin_context = bool(devin_context)
         self.cursor_context = bool(cursor_context)
         self.opencode_context = bool(opencode_context)
+        self.sticker_context = bool(sticker_context)
         self.chat_model = str(chat_model or "").strip()
         self.reset_sec = reset_minutes * 60
         self.history: list[dict] = []
@@ -382,6 +384,16 @@ class BuddyBrain:
             sched_ctx = ""
         if sched_ctx:
             add("daily_schedule", "今日日程", f"\n[今日日程] {sched_ctx}")
+        if self.sticker_context:
+            add(
+                "sticker_rules",
+                "玛丽表情包规则",
+                "\n表情包：想发一张伊落玛丽表情包时，在回复末尾单独加 <表情>情绪</表情>"
+                "（例：<表情>害羞</表情>），标签不显示也不朗读，后台会画一张弹小窗给用户看。"
+                "可用情绪：开心、害羞、生气、惊讶、哭、无语、加油、晚安、比心、点赞、吃瓜、抱抱；"
+                "也能写「<表情>害羞，捂脸</表情>」补充动作。画一张要一两分钟，一次只发一个，"
+                "用户要表情包、问你有没有表情包、或气氛到了想逗一下时才用；普通聊天不要每次都带。",
+            )
         if self.opencode_context:
             if self.cursor_context:
                 devin_hint = "用户点名 Cursor 时才改用 <cursor>；同一件事只派一个。"

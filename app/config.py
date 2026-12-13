@@ -56,6 +56,19 @@ DEFAULTS: dict[str, Any] = {
         "task_timeout_sec": 1800,
         "poll_sec": 3,
     },
+    # 伊落玛丽表情包（<表情>开心</表情> 标签 → app/maristicker.py 用本机 Krea 2 画）
+    # enabled=false 时不解析标签、不注入规则；auto_start=true 时 ComfyUI 没起自动拉起（冷启动 1~2 分钟）
+    "mari_sticker": {
+        "enabled": True,
+        "comfy_url": "http://127.0.0.1:8199",
+        "comfy_dir": "H:/ai/ComfyUI",
+        "comfy_python": "H:/ai/venv/Scripts/python.exe",
+        "out_dir": "C:/my_data/game_buddy/stickers",
+        "timeout_sec": 300,
+        "steps": 8,
+        "auto_start": True,
+        "transparent": True,
+    },
     # plainCompletion 点名模型（如 wawa 的 gpt-6.1-terra）；空 = 供应商链默认，可能回退到 sol。
     "chat_model": "",
     "devin_watch": {
@@ -246,6 +259,14 @@ def opencode_buddy_context_enabled(cfg: dict[str, Any]) -> bool:
 def opencode_buddy_cfg(cfg: dict[str, Any]) -> dict[str, Any]:
     raw = cfg.get("opencode_buddy")
     return dict(raw) if isinstance(raw, dict) else {}
+
+
+def mari_sticker_enabled(cfg: dict[str, Any]) -> bool:
+    """陪玩 AI 是否注入表情包规则并解析 <表情> 标签。"""
+    raw = cfg.get("mari_sticker")
+    if isinstance(raw, dict):
+        return bool(raw.get("enabled", True))
+    return True
 
 
 def save_key(key: str, value: Any) -> None:

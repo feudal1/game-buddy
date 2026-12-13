@@ -12,6 +12,7 @@ MHW 是内存直读没有状态文件，这里看不到（返回说明）。
   quadruped_training(_control) 查/后台启动四足爬楼梯训练
   opencode_task  把任务派给本机 OpenCode（opencode-dashboard 8819）并等结果
   music_state/music_cmd 听歌房音乐
+  mari_sticker   画一张伊落玛丽表情包（本机 Krea 2）
 
 协议：MCP stdio（换行分隔 JSON-RPC 2.0），手写实现零第三方依赖。
 """
@@ -158,6 +159,27 @@ def tool_music_cmd(args: dict) -> list[dict]:
              "text": f"{label}{extra}（已下发，听歌房页约 1.5 秒内执行；pick/play 要等 AI 选歌/解析，十几秒才出声）"}]
 
 
+def tool_mari_sticker(args: dict) -> list[dict]:
+    """画一张伊落玛丽表情包（本机 Krea 2 / ComfyUI 8199），返回图片 + 路径。"""
+    import maristicker
+
+    emotion = str(args.get("emotion") or "开心").strip()
+    extra = str(args.get("extra") or "").strip()
+    seed = args.get("seed")
+    res = maristicker.generate(emotion, extra, int(seed) if seed is not None else None)
+    if not res.get("ok"):
+        return [{"type": "text", "text": f"表情包没画成：{res.get('error')}"}]
+    content: list[dict] = [{"type": "text",
+                            "text": f"伊落玛丽表情包 · {res.get('emotion')}\n路径：{res.get('path')}"}]
+    try:
+        data = Path(str(res["path"])).read_bytes()
+        content.append({"type": "image", "data": base64.b64encode(data).decode("ascii"),
+                        "mimeType": "image/png"})
+    except OSError:
+        pass
+    return content
+
+
 def tool_devin_progress(args: dict) -> list[dict]:
     import devinwatch
 
@@ -260,6 +282,18 @@ TOOLS = [
         "inputSchema": {"type": "object", "properties": {}, "required": []},
     },
     {
+        "name": "mari_sticker",
+        "description": "画一张伊落玛丽（伊落玛丽 / Iochi Mari，蔚蓝档案）表情包贴纸：本机 Krea 2 生成，抠好透明底，返回图片和文件路径；一张约 1~2 分钟（ComfyUI 没起会自动拉起，冷启动更久）",
+        "inputSchema": {"type": "object",
+                        "properties": {
+                            "emotion": {"type": "string",
+                                        "description": "情绪/表情：开心、害羞、生气、惊讶、哭、无语、加油、晚安、比心、点赞、吃瓜、抱抱；也可写「害羞，捂脸」补充动作"},
+                            "extra": {"type": "string", "description": "额外动作/场景描述，可空"},
+                            "seed": {"type": "integer", "description": "随机种子，可空"},
+                        },
+                        "required": ["emotion"]},
+    },
+    {
         "name": "devin_progress",
         "description": "查本机 Devin CLI 最近会话进度（工作中/等待/中断/结束）以及四足爬楼梯训练摘要；token 与私密全文不返回",
         "inputSchema": {"type": "object",
@@ -319,6 +353,8 @@ def _dispatch(name: str, args: dict) -> list[dict]:
         return tool_recent_shots(args)
     if name == "latest_shot":
         return tool_latest_shot(args)
+    if name == "mari_sticker":
+        return tool_mari_sticker(args)
     if name == "devin_progress":
         return tool_devin_progress(args)
     if name == "quadruped_training":

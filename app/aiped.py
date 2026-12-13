@@ -468,6 +468,15 @@ def _handle_state_locked(buddy, state: dict) -> dict:
     if sched_note:
         _log(f"aiped 日程表: {sched_note}")
         buddy.ui.put(("chat_note", sched_note))
+    if getattr(buddy, "_mari_sticker_enabled", False):
+        from maristicker import extract_sticker_tag
+
+        reply, sticker_reqs = extract_sticker_tag(reply)
+        for _sr in sticker_reqs:
+            try:
+                buddy._dispatch_sticker(_sr)
+            except Exception as _e:  # noqa: BLE001
+                _log(f"aiped 表情包失败: {_e}")
     if getattr(buddy, "_opencode_buddy_context", False):
         from opencodetasks import extract_opencode_tasks
 

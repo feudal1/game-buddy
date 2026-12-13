@@ -1456,6 +1456,21 @@ def main() -> None:
 
     tool_names = {t["name"] for t in gb_mcp_server.TOOLS}
     assert {"devin_progress", "quadruped_training", "quadruped_training_control"} <= tool_names
+    assert "mari_sticker" in tool_names
+
+    # 玛丽表情包：<表情> 标签抽取 / 情绪归一（不真画图，ComfyUI 不参与自验）
+    import maristicker
+
+    stripped, reqs = maristicker.extract_sticker_tag("好呀～<表情>害羞，捂脸</表情>")
+    assert stripped == "好呀～" and reqs == ["害羞，捂脸"], (stripped, reqs)
+    stripped, reqs = maristicker.extract_sticker_tag("嘿嘿\n表情：吃瓜")
+    assert stripped == "嘿嘿" and reqs == ["吃瓜"], (stripped, reqs)
+    assert maristicker.extract_sticker_tag("没有标签") == ("没有标签", [])
+    assert maristicker.normalize_emotion("难过") == ("哭", "")
+    assert maristicker.normalize_emotion("比心，双手举高") == ("比心", "双手举高")
+    assert maristicker.normalize_emotion("完全看不懂的词")[0] == "开心"
+    assert "Iochi Mari" in maristicker.build_prompt("害羞")
+
 
     # QQ/微信这类远端调用只回一句，不许触发主动巡视调频（用户 2026-12-12 要求）。
     # 不实例化窗口：直接用假的 self 调 BuddyApp.web_chat。

@@ -34,6 +34,7 @@ from aiclient import (AIOnlineError, BuddyBrain, DirectGLM, JA_VOICE_STYLE,
                       state_summary_for)
 from cadence import ACTIVITY_BANDS, AdaptiveCadence
 from devintasks import extract_devin_tasks, launch_devin_task
+from maristicker import extract_sticker_tag, generate as generate_sticker
 from topics import extract_topic_cmds
 from musicctl import extract_music_cmd, run_music_action
 from schedulectl import apply_schedule_tag
@@ -210,6 +211,7 @@ class BuddyApp:
             cfgmod.devin_buddy_context_enabled(self.cfg) and not self._cursor_buddy_context
         )
         self._opencode_buddy_context = cfgmod.opencode_buddy_context_enabled(self.cfg)
+        self._mari_sticker_enabled = cfgmod.mari_sticker_enabled(self.cfg)
         self.brain = BuddyBrain(
             self.cfg["chat_url"],
             self.cfg["persona"],
@@ -219,6 +221,7 @@ class BuddyApp:
             devin_context=self._devin_buddy_context,
             cursor_context=self._cursor_buddy_context,
             opencode_context=self._opencode_buddy_context,
+            sticker_context=self._mari_sticker_enabled,
             chat_model=str(self.cfg.get("chat_model") or ""),
         )
         self.speaker = Speaker(self.cfg.get("tts", {}))
@@ -2002,6 +2005,10 @@ class BuddyApp:
         if sched_note:
             log(f"日程表: {sched_note}")
             self.ui.put(("chat_note", sched_note))
+        if self._mari_sticker_enabled:
+            reply, sticker_reqs = extract_sticker_tag(reply)
+            for sr in sticker_reqs:
+                self._dispatch_sticker(sr)
         if allow_worker and self._opencode_buddy_context:
             from opencodetasks import extract_opencode_tasks
 
@@ -2030,6 +2037,74 @@ class BuddyApp:
                             source=source,
                             brain_idx=chat_meta.get("assistant_idx"))
         return reply
+
+    def _dispatch_sticker(self, req: str) -> None:
+        """<表情>…</表情> → 后台用 Krea 2 画一张玛丽表情包，画好弹小窗。"""
+        threading.Thread(target=self._sticker_job, args=(req,), daemon=True).start()
+
+    def _sticker_job(self, req: str) -> None:
+        log(f"表情包: 开始画「{req}」")
+        self.ui.put(("notice", "（画玛丽表情包…要一两分钟）"))
+        try:
+            res = generate_sticker(req)
+        except Exception as e:  # noqa: BLE001
+            log(f"表情包失败: {e}")
+            self.ui.put(("notice", f"（表情包没画成：{str(e)[:60]}）"))
+            return
+        if not res.get("ok"):
+            log(f"表情包失败: {res.get('error')}")
+            self.ui.put(("notice", f"（表情包没画成：{str(res.get('error') or '')[:60]}）"))
+            return
+        log(f"表情包: {res.get('path')}（{res.get('elapsed')}s）")
+        self.ui.put(("sticker", res))
+
+    def _show_sticker(self, info: dict) -> None:
+        """表情包小窗：置顶、点一下关、10 秒自动收。"""
+        path = str(info.get("path") or "")
+        if not path or not os.path.isfile(path):
+            return
+        try:
+            import tkinter as tk
+
+            win = tk.Toplevel(self.root)
+            win.overrideredirect(True)
+            win.attributes("-topmost", True)
+            win.configure(bg="#101010")
+            try:
+                img = tk.PhotoImage(file=path)
+                if img.width() > 360:
+                    img = img.subsample(max(1, img.width() // 360))
+            except Exception:  # noqa: BLE001
+                img = None
+            if img is not None:
+                lbl = tk.Label(win, image=img, bg="#101010", bd=0)
+                lbl.image = img
+                lbl.pack()
+            else:
+                tk.Label(win, text=f"表情包：{os.path.basename(path)}", fg="#FFD54A",
+                         bg="#101010", font=("Microsoft YaHei", 12)).pack(padx=12, pady=8)
+            cap = str(info.get("emotion") or "")
+            if cap:
+                tk.Label(win, text=f"伊落玛丽 · {cap}", fg="#FFD54A", bg="#101010",
+                         font=("Microsoft YaHei", 10)).pack(pady=(0, 6))
+            win.update_idletasks()
+            w, h = win.winfo_width(), win.winfo_height()
+            sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
+            win.geometry(f"+{sw - w - 40}+{max(40, sh - h - 160)}")
+            win.bind("<Button-1>", lambda _e: win.destroy())
+            for child in win.winfo_children():
+                child.bind("<Button-1>", lambda _e: win.destroy())
+
+            def _auto_close() -> None:
+                try:
+                    win.destroy()
+                except Exception:  # noqa: BLE001 - 已手动关掉
+                    pass
+
+            self.root.after(10000, _auto_close)
+            self._append_chat_history("🖼", f"伊落玛丽表情包 · {cap or '表情'}")
+        except Exception as e:  # noqa: BLE001
+            log(f"表情包小窗失败: {e}")
 
     def _dispatch_devin(self, task: str) -> None:
         ok, err = launch_devin_task(
@@ -2407,6 +2482,8 @@ class BuddyApp:
                         pass
                 elif kind == "chat_note":
                     self._append_chat_history("🎵", str(payload))
+                elif kind == "sticker":
+                    self._show_sticker(payload if isinstance(payload, dict) else {"path": payload})
                 elif kind == "clear_history":
                     # 进/退游戏：对话窗 + jsonl + LLM 上下文一起清（新一局新开始）
                     self.chat_history.config(state="normal")
