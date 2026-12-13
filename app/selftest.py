@@ -1491,7 +1491,7 @@ def main() -> None:
         def _call(self, *_a, **_k):
             return "日：はい\n中：在的"
 
-    for remote in ("qq", "wechat"):
+    for remote in ("qq", "wechat", "qqgroup"):
         stub = _WebChatStub()
         out = gb_main.BuddyApp.web_chat(stub, {"text": "在吗", "source": remote})
         assert out.get("ok") is True and stub.spoke == 0, (remote, stub.spoke, out)

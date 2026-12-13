@@ -1,5 +1,6 @@
 # AGENTS.md — game-buddy
 
+- QQ 群消息（2026-12-13，用户群 767062338）：`qqbot_bridge` 把群事件转成 `POST 8797 /api/chat`，`source=qqgroup` → `main.web_chat`，人设/记忆/话题台账共用，回复照常上字幕 + 朗读（用户：「有开电脑就念呗」）。`qqgroup` 和 `qq`/`wechat` 一样在 `REMOTE_CHAT_SOURCES` 里——只回这一句，不许把主动巡视节奏带起来。传输层规则（群主每条都回、别人 @机器人/@群主 才回）在 `python-tools/qqbot_bridge/group.py`，不在本仓库。
 - 网页同步聊天口（2026-12-04）：`POST 8797 /api/chat` body `{text, images[]}` → `main.web_chat`；工作助手「AI 聊天」后端 `buddy` 直连这里。复用 BuddyBrain 共享上下文/话题台账/音乐命令/Devin 派遣，网页拿中文字幕回复，同一回复仍走原字幕+TTS，对话历史 `source=webchat`；`BuddyBrain.chat` 内有 RLock，网页/游戏人物/手动输入并发不会撕裂滚动上下文。改完必须 `cd app && python selftest.py`。
 - 远端渠道不碰主动巡视（2026-12-12，用户要求「QQ 调用 AI 陪玩不要开启心跳服务」）：`source=qq` / `wechat` 的 `web_chat` 只回这一句，**不调 `_user_spoke()`**——不改活跃度/间隔、不重排下次巡视，也不清桌面上正在读的段（人可能不在电脑前，一条远程消息不该把陪玩节奏带起来）。本地「AI 聊天」网页和热键仍是 `webchat`/手工入口，照旧算用户开口。名单在 `main.REMOTE_CHAT_SOURCES`，selftest 有断言。
 - 话题台账（2026-12-03，`app/topics.py` + ignored `app/topics.json`）：陪玩 AI 的长期记忆——用户交代需要跟进的事（修问题/盯进度/等结果）由 AI 自己判断开「题：开 标题」、了结「题：结 编号」、卡住等人「题：停 编号」、恢复「题：续 编号」、补进展「题：记 编号 内容」，一行式指令同「歌：」「动：」风格，不显示不朗读；台账每轮注入 BuddyBrain system（`[话题台账]`），跨每小时上下文重置不丢。用户明确要求：不要复杂标签/不训练小模型/不搞分类器，普通对话和任务的区分全交给主模型；`_call` 和 aiped 游戏内对话都抽取，devin_done 回报链（allow_devin=False）照样能结话题。MCP `devin_progress` 会带台账（文件存储跨进程可读），Devin 子代理能看到用户在跟进什么。
