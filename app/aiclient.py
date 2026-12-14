@@ -351,39 +351,6 @@ class BuddyBrain:
             extra = ""
         if self.devin_context and extra:
             add("devinwatch", "Devin/四足爬楼训练", f"\n[Devin/四足爬楼训练] {extra}")
-        try:
-            from topics import format_for_prompt
-            topics_text = format_for_prompt()
-        except Exception:  # noqa: BLE001
-            topics_text = ""
-        if topics_text:
-            add("topics", "话题台账内容", f"\n[话题台账] {topics_text}")
-        add(
-            "topic_rules",
-            "话题台账操作规则",
-            "\n话题台账：用户交代过需要跟进的事（修问题、盯进度、等结果）记在台账里，"
-            "换了上下文也不会忘。该开新话题就在回复里单独加一行「题：开 标题」；"
-            "事情了结加「题：结 编号」；卡住要等人解决加「题：停 编号」并口头跟用户说清等什么；"
-            "人回来能继续了加「题：续 编号」；要补进展加「题：记 编号 内容」。"
-            "「题：」行不显示也不朗读，操作用台账里的编号。闲聊一次就完的事不用开；"
-            "台账里已有的事别重复开。了结/挂起/恢复时台词里自然提一句。",
-        )
-        add(
-            "music_rules",
-            "音乐控制规则",
-            "\n音乐控制：用户让你切歌/换首歌/暂停/继续/停止音乐，或点名放某首歌时，"
-            "回复最后单独加一行「歌：下一首/暂停/继续/停止/选一首/放《歌名或歌手》」真正执行；"
-            "「歌：」行不显示也不朗读。问现在放什么歌就看[背景音乐]回答，没有就是没在放。",
-        )
-        try:
-            from schedulectl import format_schedule_context, schedule_rules_text
-
-            sched_ctx = format_schedule_context()
-            add("daily_schedule_rules", "日程生成规则", schedule_rules_text())
-        except Exception:  # noqa: BLE001
-            sched_ctx = ""
-        if sched_ctx:
-            add("daily_schedule", "今日日程", f"\n[今日日程] {sched_ctx}")
         if self.sticker_context:
             add(
                 "sticker_rules",
@@ -409,8 +376,9 @@ class BuddyBrain:
                 "（根目录 AGENTS.md 有仓库总表），不用问用户、也不用自己先补全路径。"
                 "派遣时台词里自然带一句「我让人去看看」之类的话；"
                 "它做完会把结果发回来，收到（OpenCode回报）后用口语转述给用户。"
-                "只有闲聊不派；表情走 <表情>，切歌走「歌：」，台账走「题：」，这几样是本地的，"
-                "别重复派。一次最多派一个。",
+                "只有闲聊不派；本地只剩表情这一件（<表情>），"
+                "切歌、生成日程表、记待办这些也都派出去，别自己写「歌：」「题：」标签。"
+                "一次最多派一个。",
             )
         if self.cursor_context:
             add(
