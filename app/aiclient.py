@@ -23,8 +23,12 @@ HISTORY_KEEP = 12  # 重置前最多带多少条历史（user+assistant 合计�
 # 把要求放在用户消息最后一行利用近因效应稳住输出。
 _FORMAT_TAIL = (
     "\n回复格式：「日：」开头写日语台词（供语音朗读），下一行「中：」开头写"
-    "它的中文字幕翻译，口语自然不逐字硬译；一段一组两行，一次回复可以写十几组。"
+    "它的中文字幕翻译，口语自然不逐字硬译；一段一组两行，一次回复最多四组。"
 )
+
+# 一次回复的段数上限（二〇二六年十二月十四日用户要求「最多4段」）：
+# 模型写超了硬截，多出来的段直接不念不上字幕。
+MAX_SEGMENTS = 4
 
 # 「日：」朗读行是本体（先写日语，中文行是它的翻译字幕）。
 # 人物口风由角色卡给（app/characters.py，config.json "character" 选卡，默认玛丽），
@@ -110,7 +114,8 @@ def split_reply_segments(reply: str) -> list[tuple[str, str]]:
     if not out:
         text = (reply or "").strip()
         return [(text, "")] if text else []
-    return out
+    # 2026-12-14 用户「最多4段」：硬截上限，模型偶尔还是会写超（提示词已改成最多四组）
+    return out[:MAX_SEGMENTS]
 
 
 def split_reply(reply: str) -> tuple[str, str]:
@@ -332,7 +337,7 @@ class BuddyBrain:
             "format",
             "双语输出格式",
             "输出双语行对：每段一组——「日：」开头写日语台词短句（供语音朗读），"
-            "下一行「中：」开头写它的中文字幕翻译；一次回复可以写十几组，每组一两句口语。"
+            "下一行「中：」开头写它的中文字幕翻译；一次回复最多四组，每组一两句口语。"
             "日语是本体、中文只做翻译，意思严格一致。不要 markdown、不要括号注释。\n",
         )
         add("voice_style", "角色口风", self.voice_style)

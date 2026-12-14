@@ -651,10 +651,10 @@ class BuddyApp:
             log(f"进场截图失败: {e}")
         prompt = (
             f"你是用户的游戏陪玩搭档，用户刚进《{game_cn}》，你刚连上实时战况。"
-            "先开口打个招呼：结合画面和战况自然说个十来段口语；"
+            "先开口打个招呼：结合画面和战况自然说三四段口语；"
             "别复述数字、别列清单、别用书面语和 markdown。"
             "输出双语行对：每段一组——「日：」开头写日语台词短句（供语音朗读），"
-            "下一行「中：」开头写它的中文字幕翻译；一次回复可以写十几组。"
+            "下一行「中：」开头写它的中文字幕翻译；一次回复最多四组。"
         ) + self.voice_style
         summary = state_summary_for(self._snapshot())
         if summary:
@@ -1155,10 +1155,10 @@ class BuddyApp:
     def _auto_game_prompt(self) -> str:
         return (
             "你是用户的游戏陪玩搭档，正看到用户的游戏画面。"
-            "结合截图和实时战况，自然地说个十来段口语：吐槽画面里正在发生的事、"
+            "结合截图和实时战况，自然地说三四段口语：吐槽画面里正在发生的事、"
             "提醒危险或给一句建议；别复述数字、别列清单、别用书面语和 markdown。"
             "输出双语行对：每段一组——「日：」开头写日语台词短句（供语音朗读），"
-            "下一行「中：」开头写它的中文字幕翻译；一次回复可以写十几组。"
+            "下一行「中：」开头写它的中文字幕翻译；一次回复最多四组。"
         ) + self.voice_style
 
     # ---------------- 简易机器人休眠联动 ----------------
@@ -1384,7 +1384,7 @@ class BuddyApp:
         seg_hint = (
             "自然说 2～3 段口语即可，别写太多；"
             if (not self._game_online() and self._idle_fixed_gap) else
-            "像熟人一样自然地说个十来段口语：搭话或吐槽他正在干的事；"
+            "像熟人一样自然地说三四段口语：搭话或吐槽他正在干的事；"
         )
         prompt = (
             "你是用户的陪玩搭档。" + seen + seg_hint +
@@ -1392,7 +1392,7 @@ class BuddyApp:
             "输出双语行对：每段一组——「日：」开头写日语台词短句（供语音朗读），"
             "下一行「中：」开头写它的中文字幕翻译。"
             + ("一次回复写 2～3 组。" if self._idle_fixed_gap and not self._game_online()
-               else "一次回复可以写十几组。")
+               else "一次回复最多四组。")
         ) + self.voice_style
         self.jobs.put(("autochat", {
             "text": prompt, "img": img, "label": IDLE_LOOK_LABEL,
@@ -1431,9 +1431,9 @@ class BuddyApp:
         self._reschedule()
         prompt = (
             "你是用户的陪玩搭档，用户现在没在打游戏。这张照片是桌边摄像头拍到的现场。"
-            "请像熟人一样自然地说个十来段口语。"
+            "请像熟人一样自然地说三四段口语。"
             "输出双语行对：每段一组——「日：」开头写日语台词短句（供语音朗读），"
-            "下一行「中：」开头写它的中文字幕翻译；一次回复可以写十几组。"
+            "下一行「中：」开头写它的中文字幕翻译；一次回复最多四组。"
         ) + self.voice_style
         self.jobs.put(("autochat", {
             "text": prompt, "img": img, "label": IDLE_LOOK_LABEL,
@@ -1613,11 +1613,11 @@ class BuddyApp:
         if question.strip():
             prompt += f"用户的问题：{question.strip()}"
         else:
-            prompt += "看看画面里正在发生什么，主动说个十来段。"
+            prompt += "看看画面里正在发生什么，主动说三四段。"
         prompt += (
             "结合截图和实时战况，口语回答/吐槽；别复述数字、别用书面语和 markdown。"
             "输出双语行对：每段一组——「日：」开头写日语台词短句（供语音朗读），"
-            "下一行「中：」开头写它的中文字幕翻译；一次回复可以写十几组。"
+            "下一行「中：」开头写它的中文字幕翻译；一次回复最多四组。"
         ) + self.voice_style
         summary = state_summary_for(self._snapshot())
         if summary:
@@ -1951,7 +1951,7 @@ class BuddyApp:
         if self.pending_events:
             events, self.pending_events = self.pending_events, []
             return "（战况）" + "；".join(events)
-        return "（接着聊）结合最新战况自然接个十来段，别重复刚才说过的内容"
+        return "（接着聊）结合最新战况自然接三四段，别重复刚才说过的内容"
 
     def _game_online(self) -> bool:
         if self.mhw is not None and self.mhw.is_online():
