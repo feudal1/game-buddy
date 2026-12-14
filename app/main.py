@@ -1752,7 +1752,8 @@ class BuddyApp:
                 continue
 
             for d in devin_dones:
-                brief = str(d.get("result") or "").strip().replace("\n", " ")[:600]
+                raw_result = str(d.get("result") or "").strip().replace("\n", " ")
+                brief = raw_result[:900] + ("…" if len(raw_result) > 900 else "")
                 status = "完成了" if d.get("ok") else "失败了"
                 worker = str(d.get("worker") or "devin").lower()
                 if worker == "cursor":
