@@ -1593,19 +1593,16 @@ def main() -> None:
             auto_stub, "邮件正文", "", "163邮件", None, False, False, None, None)
         assert auto_stub.calls == ["glm"], auto_stub.calls
 
-    # 邮件全文只用于当前这轮提醒；写进 brain.history 的是短占位，后续不再带全文。
+    # 邮件只在当前这轮提醒里用；不进 brain.history，后续对话不再携带邮件内容。
     body_token = "邮件正文-UNIQUE-9f3a"
-    email_prompt, email_history_note = gb_main.build_email_notice(f"主题：测试\n正文：{body_token}")
+    email_prompt = gb_main.build_email_notice(f"主题：测试\n正文：{body_token}")
     assert body_token in email_prompt, "本轮提醒必须拿得到完整正文"
-    assert body_token not in email_history_note, "历史占位不能带邮件正文"
     auto_stub = _AutoChatStub()
     with patch("autoshots.record"):
         gb_main.BuddyApp._autochat_call_inner(
             auto_stub, email_prompt, "", "163邮件", None, False, False,
-            email_history_note, None, prefer_chat_proxy=True)
-    assert auto_stub.brain.history, "应留下提醒过的记录"
-    assert all(body_token not in str(m.get("content")) for m in auto_stub.brain.history), \
-        auto_stub.brain.history
+            None, None, prefer_chat_proxy=True)
+    assert auto_stub.brain.history == [], auto_stub.brain.history
 
     print("SELFTEST OK")
 

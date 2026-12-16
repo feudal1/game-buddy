@@ -78,12 +78,12 @@ def fmt_gap(sec: float) -> str:
     return f"{round(sec / 3600, 2):g} 小时"
 
 
-def build_email_notice(email_text: str) -> tuple[str, str]:
-    """163 邮件提醒：返回 (本轮 prompt, 写进 brain.history 的短占位)。
+def build_email_notice(email_text: str) -> str:
+    """163 邮件提醒的本轮 prompt。
 
-    邮件全文只给当前这一轮提醒用一次；历史里只留短占位，后续上下文不再重复带全文。
+    邮件内容只在当前这一轮提醒里用一次，不进 brain.history，后续对话不再携带。
     """
-    prompt = (
+    return (
         "你是用户的陪玩搭档。用户的网易邮箱刚收到新邮件，发件人、主题和正文如下：\n"
         f"{email_text}\n"
         "像熟人一样用口语提醒用户：谁发来的、邮件里到底说了什么事；"
@@ -93,8 +93,6 @@ def build_email_notice(email_text: str) -> tuple[str, str]:
         "回复只写一段：「日：」开头写日语台词短句（供语音朗读），"
         "下一行「中：」开头写它的中文字幕翻译。"
     )
-    note = "用户刚收到一封新邮件，刚才已主动提醒过一次（邮件全文不留在后续上下文里）。"
-    return prompt, note
 
 
 def _last_input_idle_sec() -> float:
@@ -2503,15 +2501,12 @@ class BuddyApp:
                 # chat-proxy 163 邮箱 IMAP 监听：{"cmd":"email_msg","text":"发件人+主题+正文"}
                 email_text = str(msg.get("text") or "")
                 if email_text:
-                    prompt, history_note = build_email_notice(email_text)
-                    prompt += self.voice_style
+                    prompt = build_email_notice(email_text) + self.voice_style
                     self.jobs.put(("autochat", {
                         "text": prompt, "img": "", "label": "163邮件",
                         "record_presence": False,
                         "prefer_chat_proxy": True,
-                        # 邮件全文只用于本次提醒；进 brain.history 的只是短占位，
-                        # 后续每轮上下文都不再重复带全文（用户 2026-12-16 要求）。
-                        "brain_note": history_note,
+                        # 邮件只用于本次提醒，不写 brain.history；后续对话不再携带邮件内容。
                     }))
                 continue
             if cmd == "chat_input":
