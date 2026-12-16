@@ -1,0 +1,29 @@
+# Headless DSH 派遣覆盖层（陪玩 AI 的 <dsh> 后台任务用）。
+# 默认模型与 DSH Web 一致：opencode-go / deepseek-v4.1-flash；全自动不弹审批。
+# 通过 `dsh headless --patch <本文件>` 叠加，不改用户自己的 ~/.dsh/profiles/headless。
+- id: agent-default-model
+  name: "@deepseek-ai/dsh-agent-default-model"
+  config:
+    provider: opencode-go
+    model: deepseek-v4.1-flash
+- id: llm-pi-ai
+  name: "@deepseek-ai/dsh-llm-pi-ai"
+  config:
+    providers:
+      opencode-go:
+        displayName: OpenCode Go
+        apiKeyEnv: OPENCODE_API_KEY
+- id: permission
+  name: "@deepseek-ai/dsh-permission-presets"
+  config:
+    presets:
+      read-only:
+        sandbox: read-only
+        approval: ask
+      workspace-write:
+        sandbox: workspace-write
+        approval: ask
+      danger-full-access:
+        sandbox: danger-full-access
+        approval: never
+    defaultPreset: danger-full-access

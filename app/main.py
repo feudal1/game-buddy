@@ -211,7 +211,7 @@ class BuddyApp:
         self._devin_buddy_context = (
             cfgmod.devin_buddy_context_enabled(self.cfg) and not self._cursor_buddy_context
         )
-        self._opencode_buddy_context = cfgmod.opencode_buddy_context_enabled(self.cfg)
+        self._dsh_buddy_context = cfgmod.dsh_buddy_context_enabled(self.cfg)
         self._mari_sticker_enabled = cfgmod.mari_sticker_enabled(self.cfg)
         self.brain = BuddyBrain(
             self.cfg["chat_url"],
@@ -221,7 +221,7 @@ class BuddyApp:
             voice_style=self.voice_style,
             devin_context=self._devin_buddy_context,
             cursor_context=self._cursor_buddy_context,
-            opencode_context=self._opencode_buddy_context,
+            dsh_context=self._dsh_buddy_context,
             sticker_context=self._mari_sticker_enabled,
             chat_model=str(self.cfg.get("chat_model") or ""),
         )
@@ -1479,6 +1479,9 @@ class BuddyApp:
         started = time.time()
         text = str((payload or {}).get("text") or "").strip()
         source = str((payload or {}).get("source") or "webchat").strip() or "webchat"
+        reply_ctx = (payload or {}).get("reply_ctx")
+        if not isinstance(reply_ctx, dict) or not reply_ctx.get("openid"):
+            reply_ctx = None
         if source in ("qq", "wechat"):
             if source == "qq":
                 origin_label = "QQ"
@@ -1533,6 +1536,7 @@ class BuddyApp:
             requeue_on_fail=False,
             origin=origin_label,
             source=source,
+            reply_ctx=reply_ctx,
         )
         duration_ms = int((time.time() - started) * 1000)
         if not reply:
@@ -1763,13 +1767,13 @@ class BuddyApp:
                         "用一两组日/中口语向用户转达这个结果，别逐字念任务描述。"
                     )
                     origin = "Cursor回报转述"
-                elif worker == "opencode":
+                elif worker == "dsh":
                     prompt = (
-                        f"（OpenCode回报）你之前派给 OpenCode 的任务「{str(d.get('task') or '')[:80]}」{status}。"
-                        f"OpenCode 的原话：{brief}\n"
+                        f"（DSH回报）你之前派给 DeepSeek Harness 的任务「{str(d.get('task') or '')[:80]}」{status}。"
+                        f"DSH 的原话：{brief}\n"
                         "用一两组日/中口语向用户转达这个结果，别逐字念任务描述。"
                     )
-                    origin = "OpenCode回报转述"
+                    origin = "DSH回报转述"
                 else:
                     prompt = (
                         f"（Devin回报）你之前派给 Devin 的任务「{str(d.get('task') or '')[:80]}」{status}。"
@@ -1777,10 +1781,12 @@ class BuddyApp:
                         "用一两组日/中口语向用户转达这个结果，别逐字念任务描述。"
                     )
                     origin = "Devin回报转述"
-                self._call(
+                out = self._call(
                     prompt,
                     manual=False, requeue_on_fail=False, allow_worker=False,
                     origin=origin)
+                if out and isinstance(d.get("reply_ctx"), dict):
+                    self._push_qq_reply(d["reply_ctx"], out)
 
             # zcode/swe 是 legacy 直连模式：热键唤起绕过陪玩 AI 直接进 CLI。
             # 默认 buddy supervisor 模式不走这里——用户对话先由陪玩 AI 持有，
@@ -1972,18 +1978,21 @@ class BuddyApp:
     def _call(self, text: str, manual: bool,
               images: list[str] | None = None, requeue_on_fail: bool = False,
               allow_worker: bool = True, origin: str = "",
-              source: str | None = None, *, allow_devin: bool | None = None) -> str:
+              source: str | None = None, *, allow_devin: bool | None = None,
+              reply_ctx: dict | None = None) -> str:
         if allow_devin is not None:
             allow_worker = allow_devin
         with self._chat_lock:
             return self._call_inner(
                 text, manual, images=images, requeue_on_fail=requeue_on_fail,
-                allow_worker=allow_worker, origin=origin, source=source)
+                allow_worker=allow_worker, origin=origin, source=source,
+                reply_ctx=reply_ctx)
 
     def _call_inner(self, text: str, manual: bool,
                     images: list[str] | None = None, requeue_on_fail: bool = False,
                     allow_worker: bool = True, origin: str = "",
-                    source: str | None = None) -> str:
+                    source: str | None = None,
+                    reply_ctx: dict | None = None) -> str:
         chat_meta: dict = {}
         try:
             self._ai_busy += 1
@@ -2015,12 +2024,12 @@ class BuddyApp:
             reply, sticker_reqs = extract_sticker_tag(reply)
             for sr in sticker_reqs:
                 self._dispatch_sticker(sr)
-        if allow_worker and self._opencode_buddy_context:
-            from opencodetasks import extract_opencode_tasks
+        if allow_worker and self._dsh_buddy_context:
+            from dshtasks import extract_dsh_tasks
 
-            reply, opencode_tasks = extract_opencode_tasks(reply)
-            for ot in opencode_tasks:
-                self._dispatch_opencode(ot)
+            reply, dsh_tasks = extract_dsh_tasks(reply)
+            for dt in dsh_tasks:
+                self._dispatch_dsh(dt, reply_ctx)
         if allow_worker and self._cursor_buddy_context:
             from cursortasks import extract_cursor_tasks
 
@@ -2126,21 +2135,55 @@ class BuddyApp:
     def _devin_task_done(self, task: str, ok: bool, result: str) -> None:
         self.jobs.put(("devin_done", {"task": task, "ok": ok, "result": result, "worker": "devin"}))
 
-    def _dispatch_opencode(self, task: str) -> None:
-        from opencodetasks import launch_opencode_task
+    def _dispatch_dsh(self, task: str, reply_ctx: dict | None = None) -> None:
+        from dshtasks import launch_dsh_task
 
-        ok, err = launch_opencode_task(
-            task, self._opencode_task_done,
-            cfg=self.cfg.get("opencode_buddy") or {}, log=log)
+        cfg = dict(self.cfg.get("dsh_buddy") or {})
+        cfg.setdefault("chat_url", self.cfg.get("chat_url", ""))
+        if not cfg.get("router_provider"):
+            cfg["router_provider"] = self.cfg.get("ai_provider", "")
+        if not cfg.get("router_model"):
+            cfg["router_model"] = self.cfg.get("chat_model", "")
+        ok, err = launch_dsh_task(
+            task,
+            lambda t, o, r: self._dsh_task_done(t, o, r, reply_ctx),
+            cfg=cfg, log=log)
         if ok:
-            log(f"陪玩 AI 派遣 OpenCode: {task[:120]}")
-            self.ui.put(("notice", f"（已派 OpenCode 后台处理：{task[:36]}{'…' if len(task) > 36 else ''}）"))
+            log(f"陪玩 AI 派遣 DSH: {task[:120]}")
+            self.ui.put(("notice", f"（已派 DSH 后台处理：{task[:36]}{'…' if len(task) > 36 else ''}）"))
         else:
-            log(f"OpenCode 派遣被拒: {err}")
-            self.ui.put(("notice", f"（OpenCode 没派出去：{err[:60]}）"))
+            log(f"DSH 派遣被拒: {err}")
+            self.ui.put(("notice", f"（DSH 没派出去：{err[:60]}）"))
 
-    def _opencode_task_done(self, task: str, ok: bool, result: str) -> None:
-        self.jobs.put(("devin_done", {"task": task, "ok": ok, "result": result, "worker": "opencode"}))
+    def _dsh_task_done(self, task: str, ok: bool, result: str,
+                       reply_ctx: dict | None = None) -> None:
+        payload: dict = {"task": task, "ok": ok, "result": result, "worker": "dsh"}
+        if reply_ctx:
+            payload["reply_ctx"] = reply_ctx
+        self.jobs.put(("devin_done", payload))
+
+    def _push_qq_reply(self, reply_ctx: dict, reply: str) -> None:
+        """异步结果回报推回来源 QQ 私聊（qqbot_bridge 的本地回传口）。"""
+        zh = split_reply(reply)[0]
+        if not zh:
+            return
+        url = str(self.cfg.get("qq_push_url") or "http://127.0.0.1:8795/push")
+        body = json.dumps({
+            "openid": str(reply_ctx.get("openid") or ""),
+            "msg_id": str(reply_ctx.get("msg_id") or ""),
+            "text": zh,
+        }, ensure_ascii=False).encode("utf-8")
+        try:
+            import urllib.request
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            req = urllib.request.Request(
+                url, data=body, headers={"Content-Type": "application/json"},
+                method="POST")
+            with opener.open(req, timeout=10) as resp:
+                data = json.loads(resp.read().decode("utf-8", "replace"))
+            log(f"QQ 回传: {str(data)[:160]}")
+        except Exception as exc:  # noqa: BLE001 - 回传失败不影响电脑端播报
+            log(f"QQ 回传失败: {exc}")
 
     def _dispatch_cursor(self, task: str) -> None:
         from cursortasks import launch_cursor_task

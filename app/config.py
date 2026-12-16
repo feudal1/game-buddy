@@ -44,17 +44,20 @@ DEFAULTS: dict[str, Any] = {
         "timeout_sec": 1800,
         "api_key_file": "",
     },
-    # 陪玩派 OpenCode（<opencode> 标签）：走兄弟仓库 opencode-dashboard 的 8819
-    # （@opencode/sdk 进程内托管），没起时 game-buddy 自己 node server.mjs 拉起。
-    # model 空 = 用 dashboard 的默认模型（当前 opencode-go/deepseek-v4.1-flash）。
-    "opencode_buddy": {
+    # 陪玩派 DeepSeek Harness（<dsh> 标签）：中转 AI 选已有话题或新建，dsh headless 执行。
+    # router=false 时跳过中转直接新建会话；patch 空 = app/dsh_headless_patch.yml。
+    "dsh_buddy": {
         "context": True,
-        "url": "http://127.0.0.1:8819",
-        "dashboard_dir": "E:/code/opencode-dashboard",
+        "router": True,
+        "node": "",
+        "dsh_bin": "E:/code/ts-assistant/node_modules/@deepseek-ai/dsh/lib/bin.js",
+        "patch": "",
         "cwd": "E:/code",
-        "model": "",
+        "dsh_home": "",
         "task_timeout_sec": 1800,
-        "poll_sec": 3,
+        "topics_limit": 30,
+        "router_provider": "",
+        "router_model": "",
     },
     # 伊落玛丽表情包（<表情>开心</表情> 标签 → app/maristicker.py 用本机 Krea 2 画）
     # enabled=false 时不解析标签、不注入规则；auto_start=true 时 ComfyUI 没起自动拉起（冷启动 1~2 分钟）
@@ -83,6 +86,8 @@ DEFAULTS: dict[str, Any] = {
     },
     # ts-assistant chat-proxy（buddy/proxy supervisor 模式用）
     "chat_url": "http://127.0.0.1:8787/api/chat",
+    # 异步任务结果回传来源 QQ 私聊（qqbot_bridge 本地回传口）
+    "qq_push_url": "http://127.0.0.1:8795/push",
     # 模型路由：free = 免费模型优先（chat-proxy 把 :free 上游排最前，免费全挂才走付费兜底，
     # 不走 zcode/GLM）；zcode = 智谱 GLM-5.3-Flash（key 在工作助手「AI 模型 Key 设置」页填）
     "ai_provider": "free",
@@ -248,16 +253,16 @@ def cursor_buddy_cfg(cfg: dict[str, Any]) -> dict[str, Any]:
     return dict(raw) if isinstance(raw, dict) else {}
 
 
-def opencode_buddy_context_enabled(cfg: dict[str, Any]) -> bool:
-    """陪玩 AI 是否注入 OpenCode 派遣规则并解析 <opencode> 标签。"""
-    raw = cfg.get("opencode_buddy")
+def dsh_buddy_context_enabled(cfg: dict[str, Any]) -> bool:
+    """陪玩 AI 是否注入 DSH 派遣规则并解析 <dsh> 标签。"""
+    raw = cfg.get("dsh_buddy")
     if isinstance(raw, dict):
         return bool(raw.get("context", True))
     return True
 
 
-def opencode_buddy_cfg(cfg: dict[str, Any]) -> dict[str, Any]:
-    raw = cfg.get("opencode_buddy")
+def dsh_buddy_cfg(cfg: dict[str, Any]) -> dict[str, Any]:
+    raw = cfg.get("dsh_buddy")
     return dict(raw) if isinstance(raw, dict) else {}
 
 

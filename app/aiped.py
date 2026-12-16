@@ -477,15 +477,15 @@ def _handle_state_locked(buddy, state: dict) -> dict:
                 buddy._dispatch_sticker(_sr)
             except Exception as _e:  # noqa: BLE001
                 _log(f"aiped 表情包失败: {_e}")
-    if getattr(buddy, "_opencode_buddy_context", False):
-        from opencodetasks import extract_opencode_tasks
+    if getattr(buddy, "_dsh_buddy_context", False):
+        from dshtasks import extract_dsh_tasks
 
-        reply, opencode_tasks = extract_opencode_tasks(reply)
-        for _ot in opencode_tasks:
+        reply, dsh_tasks = extract_dsh_tasks(reply)
+        for _dt in dsh_tasks:
             try:
-                buddy._dispatch_opencode(_ot)
+                buddy._dispatch_dsh(_dt)
             except Exception as _e:  # noqa: BLE001
-                _log(f"aiped 派遣 OpenCode 失败: {_e}")
+                _log(f"aiped 派遣 DSH 失败: {_e}")
     if getattr(buddy, "_cursor_buddy_context", False):
         from cursortasks import extract_cursor_tasks
 

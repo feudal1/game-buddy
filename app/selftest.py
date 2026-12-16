@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import threading
 import time
 import urllib.error
@@ -1073,45 +1074,85 @@ def main() -> None:
     bad_ok, bad_err = devintasks.launch_devin_task("", lambda *a: None, log=lambda _m: None)
     assert not bad_ok and bad_err
 
-    # opencodetasks：<opencode> 标签抽取 + 后台派遣（mock run_opencode_task，不真呼叫）
-    import opencodetasks
+    # dshtasks：<dsh> 标签抽取 + 中转选话题 + DSH 输出解析（全程 mock，不真呼叫）
+    import dshtasks
 
-    clean, oc_tasks = opencodetasks.extract_opencode_tasks(
-        "日：見てきます。\n中：我去看看。\n<opencode>去 E:/code/game-buddy 查 selftest 失败原因</opencode>")
-    assert "<opencode>" not in clean and "我去看看" in clean, clean
-    assert oc_tasks == ["去 E:/code/game-buddy 查 selftest 失败原因"], oc_tasks
-    no_task_clean, no_tasks = opencodetasks.extract_opencode_tasks("日：はい。\n中：好的。")
+    clean, dsh_tasks = dshtasks.extract_dsh_tasks(
+        "日：見てきます。\n中：我去看看。\n<dsh>去 E:/code/game-buddy 查 selftest 失败原因</dsh>")
+    assert "<dsh>" not in clean and "我去看看" in clean, clean
+    assert dsh_tasks == ["去 E:/code/game-buddy 查 selftest 失败原因"], dsh_tasks
+    no_task_clean, no_tasks = dshtasks.extract_dsh_tasks("日：はい。\n中：好的。")
     assert not no_tasks and no_task_clean.strip().startswith("日："), (no_task_clean, no_tasks)
 
-    oc_done = []
-    with patch("opencodetasks.run_opencode_task",
-               return_value="查完了，是缓存没清") as run_oc:
-        ok, err = opencodetasks.launch_opencode_task(
-            "测试 OpenCode 任务", lambda t, o, r: oc_done.append((t, o, r)),
-            cfg={"url": "http://127.0.0.1:1", "cwd": "E:/code"},
-            log=lambda _m: None)
+    _fake_topics = [
+        {"id": "session-aaa", "title": "四足机器人", "last_prompt_at": 0, "prompt": "", "response": ""},
+        {"id": "session-bbb", "title": "视频投稿", "last_prompt_at": 0, "prompt": "", "response": ""},
+    ]
+    with patch("dshtasks._plain_completion", return_value='{"pick": 1, "reason": "同话题"}'):
+        pick = dshtasks.pick_dsh_topic("找四足模型", chat_url="http://x/api/chat",
+                                       topics=_fake_topics)
+    assert pick["session_id"] == "session-aaa", pick
+    with patch("dshtasks._plain_completion",
+               return_value='```json\n{"pick": 0, "reason": "都不相关"}\n```'):
+        pick = dshtasks.pick_dsh_topic("新事情", chat_url="http://x/api/chat",
+                                       topics=_fake_topics)
+    assert pick["session_id"] == "", pick
+
+    with TemporaryDirectory() as tdt:
+        h = Path(tdt)
+        cdir = h / "storages" / "session_projcache" / "sessions"
+        cdir.mkdir(parents=True)
+        (cdir / "session-one.json").write_text(json.dumps({"record": {
+            "identity": {"cwd": "E:/code", "createdAt": 1000},
+            "rows": {"title": {"val": "四足机器人"},
+                     "sessionListMetadata": {"val": {"blank": False, "lastPromptAt": 2000}},
+                     "turnOutline": {"val": {"turns": [{"prompt": "装轮子", "response": "好了"}]}}}}}),
+            encoding="utf-8")
+        (cdir / "session-two.json").write_text(json.dumps({"record": {
+            "identity": {"cwd": "E:/other"},
+            "rows": {"title": {"val": "别的目录"},
+                     "sessionListMetadata": {"val": {"blank": False}}}}}), encoding="utf-8")
+        listed = dshtasks.list_dsh_topics(cwd="E:/code", home=str(h))
+        assert [t["id"] for t in listed] == ["session-one"], listed
+
+    dsh_done = []
+    with patch("dshtasks._pick_and_run",
+               return_value=("查完了，是缓存没清", "session-x")):
+        ok, err = dshtasks.launch_dsh_task(
+            "测试 DSH 任务", lambda t, o, r: dsh_done.append((t, o, r)),
+            cfg={"cwd": "E:/code", "router": False}, log=lambda _m: None)
         assert ok, err
         deadline = time.time() + 5
-        while not oc_done and time.time() < deadline:
+        while not dsh_done and time.time() < deadline:
             time.sleep(0.02)
-        assert oc_done and oc_done[0][1] is True and "缓存" in oc_done[0][2], oc_done
-        sent_prompt = run_oc.call_args[0][0]
-        assert "委派" in sent_prompt and "转述给用户" in sent_prompt, sent_prompt[:300]
-    assert opencodetasks.active_count() == 0
-    bad_oc_ok, bad_oc_err = opencodetasks.launch_opencode_task(
-        "", lambda *a: None, log=lambda _m: None)
-    assert not bad_oc_ok and bad_oc_err
+        assert dsh_done and dsh_done[0][1] is True and "缓存" in dsh_done[0][2], dsh_done
+    assert dshtasks.active_count() == 0
+    bad_ok, bad_err = dshtasks.launch_dsh_task("", lambda *a: None, log=lambda _m: None)
+    assert not bad_ok and bad_err
 
-    # OpenCode 派遣规则随配置开关；关掉时 system 里不该出现
-    import config as _oc_cfgmod
+    with TemporaryDirectory() as tdt:
+        fake = Path(tdt) / "fake_dsh.py"
+        fake.write_text(
+            "import json\n"
+            "print(json.dumps({'type': 'session', 'sessionId': 'session-fake'}))\n"
+            "print(json.dumps({'type': 'final', 'text': 'done'}))\n",
+            encoding="utf-8",
+        )
+        reply, sid = dshtasks.run_dsh_task(
+            "测试", dsh_bin=str(fake), node=sys.executable, log=lambda _m: None,
+            timeout_sec=30)
+        assert reply == "done" and sid == "session-fake", (reply, sid)
 
-    assert any(p["key"] == "opencode_rules"
+    # DSH 派遣规则随配置开关；关掉时 system 里不该出现
+    import config as _dsh_cfgmod
+
+    assert any(p["key"] == "dsh_rules"
                for p in BuddyBrain(url, "测试人设")._system_parts(None))
-    assert not any(p["key"] == "opencode_rules"
-                   for p in BuddyBrain(url, "测试人设", opencode_context=False)._system_parts(None))
-    assert _oc_cfgmod.opencode_buddy_context_enabled({"opencode_buddy": {"context": False}}) is False
-    assert _oc_cfgmod.opencode_buddy_context_enabled({"opencode_buddy": {"context": True}}) is True
-    assert _oc_cfgmod.opencode_buddy_context_enabled({}) is True
+    assert not any(p["key"] == "dsh_rules"
+                   for p in BuddyBrain(url, "测试人设", dsh_context=False)._system_parts(None))
+    assert _dsh_cfgmod.dsh_buddy_context_enabled({"dsh_buddy": {"context": False}}) is False
+    assert _dsh_cfgmod.dsh_buddy_context_enabled({"dsh_buddy": {"context": True}}) is True
+    assert _dsh_cfgmod.dsh_buddy_context_enabled({}) is True
 
     # topics：话题台账开/停/续/结/记 + 「题：」行抽取（临时 STORE，不碰真台账）
     import topics as _topics

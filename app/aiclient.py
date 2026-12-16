@@ -298,7 +298,7 @@ class BuddyBrain:
     def __init__(self, chat_url: str, persona: str, reset_minutes: int = 60,
                  provider: str = "free", voice_style: str = "",
                  devin_context: bool = True, cursor_context: bool = False,
-                 chat_model: str = "", opencode_context: bool = True,
+                 chat_model: str = "", dsh_context: bool = True,
                  sticker_context: bool = True):
         self.chat_url = chat_url
         self.persona = persona
@@ -306,7 +306,7 @@ class BuddyBrain:
         self.voice_style = voice_style or JA_VOICE_STYLE
         self.devin_context = bool(devin_context)
         self.cursor_context = bool(cursor_context)
-        self.opencode_context = bool(opencode_context)
+        self.dsh_context = bool(dsh_context)
         self.sticker_context = bool(sticker_context)
         self.chat_model = str(chat_model or "").strip()
         self.reset_sec = reset_minutes * 60
@@ -366,12 +366,13 @@ class BuddyBrain:
                 "也能写「<表情>害羞，捂脸</表情>」补充动作。画一张要一两分钟，一次只发一个，"
                 "用户要表情包、问你有没有表情包、或气氛到了想逗一下时才用；普通聊天不要每次都带。",
             )
-        if self.opencode_context:
+        if self.dsh_context:
             add(
-                "opencode_rules",
+                "dsh_rules",
                 "派发规则（默认把活派出去）",
                 "\n派发规则：用户让你做事，默认就是派出去——在回复末尾单独加 "
-                "<opencode>任务描述</opencode>，后台有个真 OpenCode 会话替你干，"
+                "<dsh>任务描述</dsh>，后台由本机 DeepSeek Harness 执行"
+                "（它会自己选已有话题或新建会话），"
                 "它改代码、查仓库、跑命令、联网搜论文/读网页/查资料、盯进度、找文件、"
                 "装机、算数据全都行，标签不显示也不朗读。"
                 "不要先判断「这算不算开发任务」，更不要回「我做不到／打不开网页／没有权限／"
@@ -380,7 +381,7 @@ class BuddyBrain:
                 "在哪个仓库、哪个文件、怎么查，它自己去 E:\\code 里找"
                 "（根目录 AGENTS.md 有仓库总表），不用问用户、也不用自己先补全路径。"
                 "派遣时台词里自然带一句「我让人去看看」之类的话；"
-                "它做完会把结果发回来，收到（OpenCode回报）后用口语转述给用户。"
+                "它做完会把结果发回来，收到（DSH回报）后用口语转述给用户。"
                 "只有闲聊不派；本地只剩表情这一件（<表情>），"
                 "切歌、生成日程表、记待办这些也都派出去，别自己写「歌：」「题：」标签。"
                 "一次最多派一个。",
@@ -398,7 +399,7 @@ class BuddyBrain:
         elif self.devin_context:
             devin_scope = (
                 "用户点名 Devin、或要长期盯训练/Devin 会话进度、做开发监控类任务时"
-                if self.opencode_context else
+                if self.dsh_context else
                 "用户让你盯/查/修代码仓库里的问题、看训练或开发进度、做开发监控类任务时"
             )
             add(
