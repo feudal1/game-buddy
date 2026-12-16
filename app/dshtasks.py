@@ -46,7 +46,7 @@ DEFAULT_TOPIC_HELPER = APP_DIR / "dsh_topics.mjs"
 DEFAULT_TIMEOUT_SEC = 1800
 DEFAULT_TOPIC_LIMIT = 30
 DEFAULT_TOPIC_CHARS = 160
-FEUDAL3D_LOCAL_LINK = "http://localhost:5173/?initialTab=feudal3d&view=assembly&project="
+FEUDAL3D_LOCAL_LINK = "http://localhost:5173/feudal3d?project="
 FEUDAL3D_LOCAL_LINK_HINT = (
     "\n附：如果用户要的是本机 Feudal3D 模型/项目的可打开链接，除了远端 Gitee 仓库，"
     "再给一条本机直接打开的链接：\n"
