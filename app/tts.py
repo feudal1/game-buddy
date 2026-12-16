@@ -25,6 +25,12 @@ from pathlib import Path
 APP_DIR = Path(__file__).resolve().parent
 READY_TIMEOUT_SEC = 240   # 首次模型加载（CPU）较慢
 REPLY_TIMEOUT_SEC = 300   # 单句合成+播放上限
+# 一个 TTS 服务挂住时，别让整条字幕队列卡在超时上（2026-12-15 踩过：
+# gsv /infer 挂住后每段回复卡 600s×2，排在后面的派遣结果 1 小时 39 分才播出来）。
+DEFAULT_GSV_TIMEOUT_SEC = 90.0
+DEFAULT_ROLE_TIMEOUT_SEC = 60.0
+DEFAULT_SAPI_TIMEOUT_SEC = 60.0
+DEFAULT_PROVIDER_COOLDOWN_SEC = 300.0
 
 
 def _log(msg: str) -> None:
@@ -50,11 +56,38 @@ class Speaker:
     def __init__(self, cfg: dict):
         self.cfg = cfg or {}
         self._working: str | None = None  # 本会话已验证可用的 provider
+        self._down_until: dict[str, float] = {}  # provider 失败后的冷却截止时间
         self._gsv_lock = threading.Lock()
         self._gsv: dict = {}  # {proc, events}
         self._start_cb = None  # speak(on_start=...)：开始播放前一瞬回调一次（上字幕用）
 
     # ------------------------------------------------------------------
+
+    def _cfg_float(self, key: str, default: float) -> float:
+        try:
+            return max(1.0, float(self.cfg.get(key, default)))
+        except (TypeError, ValueError):
+            return float(default)
+
+    def _is_down(self, name: str) -> bool:
+        """刚失败过的 provider 先跳过，等冷却结束再试，避免每句都卡同一处超时。"""
+        until = self._down_until.get(name, 0.0)
+        if until > time.time():
+            return True
+        self._down_until.pop(name, None)
+        return False
+
+    def _mark_failed(self, name: str) -> None:
+        cooldown = self.cfg.get("provider_cooldown_sec", DEFAULT_PROVIDER_COOLDOWN_SEC)
+        try:
+            cooldown = max(0.0, float(cooldown))
+        except (TypeError, ValueError):
+            cooldown = DEFAULT_PROVIDER_COOLDOWN_SEC
+        if cooldown:
+            self._down_until[name] = time.time() + cooldown
+
+    def _mark_ok(self, name: str) -> None:
+        self._down_until.pop(name, None)
 
     def _fire_start(self) -> None:
         cb, self._start_cb = self._start_cb, None
@@ -86,9 +119,13 @@ class Speaker:
 
         last_err = ""
         for p in order:
+            if self._is_down(p):
+                last_err = f"{p}: 冷却中"
+                continue
             try:
                 fn = getattr(self, f"_speak_{p}")
                 fn(text)
+                self._mark_ok(p)
                 # sapi 是兜底音色：记进 _working 会让 auto 模式一次临时失败
                 # 永久降级机器人声，下次仍应从主力 provider 试起
                 if p != "sapi":
@@ -96,6 +133,7 @@ class Speaker:
                 return True
             except Exception as e:  # noqa: BLE001
                 last_err = f"{p}: {e}"
+                self._mark_failed(p)
                 _log(f"{last_err[:200]}，试下一个")
         _log(f"全部 TTS 失败（{last_err[:200]}）")
         return False
@@ -118,16 +156,20 @@ class Speaker:
             else:
                 order = [provider] if provider not in ("sapi", "off") else []
         for p in order:
+            if self._is_down(p):
+                continue
             fn = getattr(self, f"_fetch_wav_{p}", None)
             if not fn:
                 continue
             try:
                 wav = fn(text)
                 if wav:
+                    self._mark_ok(p)
                     if p != "sapi":
                         self._working = p
                     return wav
             except Exception as e:  # noqa: BLE001
+                self._mark_failed(p)
                 _log(f"fetch_wav {p}: {e}")
         return None
 
@@ -265,7 +307,9 @@ class Speaker:
         req = urllib.request.Request(url, data=body, method="POST",
                                      headers={"Content-Type": "application/json"})
         try:
-            with urllib.request.urlopen(req, timeout=600) as r:
+            with urllib.request.urlopen(
+                req, timeout=self._cfg_float("gsv_timeout_sec", DEFAULT_GSV_TIMEOUT_SEC)
+            ) as r:
                 raw = r.read()
                 ct = r.headers.get("Content-Type", "")
         except urllib.error.HTTPError as e:
@@ -287,7 +331,9 @@ class Speaker:
         body = json.dumps(req_obj, ensure_ascii=False).encode("utf-8")
         req = urllib.request.Request(url, data=body, method="POST",
                                      headers={"Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=600) as r:
+        with urllib.request.urlopen(
+            req, timeout=self._cfg_float("gsv_timeout_sec", DEFAULT_GSV_TIMEOUT_SEC)
+        ) as r:
             raw = r.read()
             ct = r.headers.get("Content-Type", "")
         if "json" in ct:
@@ -304,7 +350,9 @@ class Speaker:
         }
         body = urllib.parse.urlencode(payload).encode("utf-8")
         req = urllib.request.Request(url, data=body, method="POST")
-        with urllib.request.urlopen(req, timeout=120) as r:
+        with urllib.request.urlopen(
+            req, timeout=self._cfg_float("ttsrole_timeout_sec", DEFAULT_ROLE_TIMEOUT_SEC)
+        ) as r:
             raw = r.read()
             ct = r.headers.get("Content-Type", "")
         if "json" in ct:
@@ -332,7 +380,9 @@ class Speaker:
         body = urllib.parse.urlencode(payload).encode("utf-8")
         req = urllib.request.Request(url, data=body, method="POST")
         try:
-            with urllib.request.urlopen(req, timeout=120) as r:
+            with urllib.request.urlopen(
+                req, timeout=self._cfg_float("ttsrole_timeout_sec", DEFAULT_ROLE_TIMEOUT_SEC)
+            ) as r:
                 raw = r.read()
                 ct = r.headers.get("Content-Type", "")
         except urllib.error.HTTPError as e:
@@ -360,17 +410,20 @@ class Speaker:
             tmp = f.name
         try:
             rate = int(self.cfg.get("rate", 0))
+            # Windows PowerShell 5.1 的 -Command 后面追加的参数不会进 $args[0]
+            # （之前一直报 UnexpectedToken，SAPI 兜底形同虚设），把路径直接写进脚本。
+            tmp_ps = tmp.replace("'", "''")
             ps = (
                 "Add-Type -AssemblyName System.Speech;"
                 "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer;"
                 f"$s.Rate = {rate};"
-                "$t = Get-Content -LiteralPath $args[0] -Raw -Encoding UTF8;"
+                f"$t = Get-Content -LiteralPath '{tmp_ps}' -Raw -Encoding UTF8;"
                 "$s.Speak($t.Trim())"
             )
             self._fire_start()  # SAPI 进程起来即开口（启动 ~0.3s，接近同步）
             subprocess.run(
-                ["powershell", "-NoProfile", "-Command", ps, tmp],
-                check=True, timeout=120,
+                ["powershell", "-NoProfile", "-Command", ps],
+                check=True, timeout=self._cfg_float("sapi_timeout_sec", DEFAULT_SAPI_TIMEOUT_SEC),
                 creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
             )
         finally:
