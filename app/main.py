@@ -1772,6 +1772,8 @@ class BuddyApp:
                         f"（DSH回报）你之前派给 DeepSeek Harness 的任务「{str(d.get('task') or '')[:80]}」{status}。"
                         f"DSH 的原话：{brief}\n"
                         "用一两组日/中口语向用户转达这个结果，别逐字念任务描述。"
+                        "原话里出现的链接/URL 必须原样完整写出来；不要省略，"
+                        "也不要只说「已经发过来了」而不附链接。"
                     )
                     origin = "DSH回报转述"
                 else:
@@ -1786,7 +1788,7 @@ class BuddyApp:
                     manual=False, requeue_on_fail=False, allow_worker=False,
                     origin=origin)
                 if out and isinstance(d.get("reply_ctx"), dict):
-                    self._push_qq_reply(d["reply_ctx"], out)
+                    self._push_qq_reply(d["reply_ctx"], out, d.get("result") or "")
 
             # zcode/swe 是 legacy 直连模式：热键唤起绕过陪玩 AI 直接进 CLI。
             # 默认 buddy supervisor 模式不走这里——用户对话先由陪玩 AI 持有，
@@ -2162,11 +2164,24 @@ class BuddyApp:
             payload["reply_ctx"] = reply_ctx
         self.jobs.put(("devin_done", payload))
 
-    def _push_qq_reply(self, reply_ctx: dict, reply: str) -> None:
+    def _push_qq_reply(self, reply_ctx: dict, reply: str, source_text: str = "") -> None:
         """异步结果回报推回来源 QQ 私聊（qqbot_bridge 的本地回传口）。"""
         zh = split_reply(reply)[0]
         if not zh:
             return
+        # 转述常把 URL 省略成「链接已经发过来了」（2026-12-16 实际踩过）：
+        # 从原回报里抠出转述没带的链接，补在推送文本末尾。
+        try:
+            import re
+            missing: list[str] = []
+            for m in re.finditer(r"https?://[^\s<>\"'）】]+", str(source_text or "")):
+                link = m.group(0).rstrip(".,;:!?，。；：！？）)]}>\"'")
+                if link and link not in zh and link not in missing:
+                    missing.append(link)
+            if missing:
+                zh = zh.rstrip() + "\n\n链接：\n" + "\n".join(missing[:5])
+        except Exception:  # noqa: BLE001 - 抠链接失败照常推原文
+            pass
         url = str(self.cfg.get("qq_push_url") or "http://127.0.0.1:8795/push")
         body = json.dumps({
             "openid": str(reply_ctx.get("openid") or ""),
