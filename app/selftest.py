@@ -1562,6 +1562,37 @@ def main() -> None:
     out = gb_main.BuddyApp.web_chat(stub, {"text": "在吗", "source": "webchat"})
     assert out.get("ok") is True and stub.spoke == 1, (stub.spoke, out)
 
+    # 邮件/纯文本通知优先走 chat-proxy（当前 opencode-go 秒回），不要先等 GLM 直连失败。
+    class _AutoChatStub:
+        def __init__(self):
+            self.calls = []
+            self.ui = types.SimpleNamespace(put=lambda *_a, **_k: None)
+            self.glm = types.SimpleNamespace(
+                last_model="glm-model",
+                chat=lambda text, images=None, origin="": self.calls.append("glm") or "日：はい\n中：好的")
+            self.brain = types.SimpleNamespace(
+                last_model_label="opencode-go/deepseek-v4.1-flash", history=[],
+                vision_once=lambda text, images=None, origin="": self.calls.append("chat-proxy") or "日：はい\n中：好的")
+            self.cfg = {}
+
+        def _emit_segments(self, *_a, **_k):
+            pass
+
+        def _snapshot(self):
+            return {}
+
+    with patch("autoshots.record"):
+        auto_stub = _AutoChatStub()
+        gb_main.BuddyApp._autochat_call_inner(
+            auto_stub, "邮件正文", "", "163邮件", None, False, False, None, None,
+            prefer_chat_proxy=True)
+        assert auto_stub.calls == ["chat-proxy"], auto_stub.calls
+
+        auto_stub = _AutoChatStub()
+        gb_main.BuddyApp._autochat_call_inner(
+            auto_stub, "邮件正文", "", "163邮件", None, False, False, None, None)
+        assert auto_stub.calls == ["glm"], auto_stub.calls
+
     print("SELFTEST OK")
 
 

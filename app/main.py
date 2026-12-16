@@ -1632,7 +1632,8 @@ class BuddyApp:
                        extra_imgs: list[str] | None = None, adaptive: bool = False,
                        record_presence: bool = True,
                        brain_note: str | None = None,
-                       seg_pause: float | None = None) -> None:
+                       seg_pause: float | None = None,
+                       prefer_chat_proxy: bool = False) -> None:
         """自动巡视 / 闲时看一眼：直连智谱 GLM（能看图），回复走现有字幕+语音管线。
 
         extra_imgs 跟在 img 后一起发（闲时看一眼的座位照），记录页只存 img；
@@ -1645,7 +1646,8 @@ class BuddyApp:
         try:
             self._ai_busy += 1
             self._autochat_call_inner(text, img, label, extra_imgs, adaptive,
-                                      record_presence, brain_note, seg_pause)
+                                      record_presence, brain_note, seg_pause,
+                                      prefer_chat_proxy)
         finally:
             self._ai_busy -= 1
             if label == IDLE_LOOK_LABEL:
@@ -1655,24 +1657,34 @@ class BuddyApp:
                              extra_imgs: list[str] | None, adaptive: bool,
                              record_presence: bool,
                              brain_note: str | None = None,
-                             seg_pause: float | None = None) -> None:
+                             seg_pause: float | None = None,
+                             prefer_chat_proxy: bool = False) -> None:
         images = ([img] if img else []) + list(extra_imgs or [])
         model_label = ""
         origin = label or "自动巡视"
-        try:
-            reply = self.glm.chat(text, images or None, origin=origin)
-            model_label = self.glm.last_model
-        except AIOnlineError as e:
-            # GLM 直连（含 fallback_api 备用）不行 → chat-proxy 供应商回退链兜底
-            #（服务端按序试 zcode→默认视觉→provider_config 各家，OpenRouter 免费模型动态识别且带图只挑视觉款）
+        # 邮件提醒等纯文本通知优先走 chat-proxy（当前是 opencode-go），别再先等
+        # GLM 直连失败（直连挂掉时 120s 超时 + 回退链会把提醒拖成几分钟）。
+        order = ["chat-proxy", "glm"] if prefer_chat_proxy else ["glm", "chat-proxy"]
+        reply = ""
+        failed: list[str] = []
+        for which in order:
             try:
-                reply = self.brain.vision_once(text, images, origin=origin + "/chat-proxy兜底")
-                model_label = self.brain.last_model_label
-                log(f"巡视改走 chat-proxy 回退链成功（GLM 直连失败: {str(e)[:120]}）")
-            except AIOnlineError as e2:
-                log(f"自动巡视失败: {e}；chat-proxy 兜底也失败: {e2}")
-                self.ui.put(("notice", f"（自动巡视失败: {str(e2)[:100]}）"))
-                return
+                if which == "chat-proxy":
+                    reply = self.brain.vision_once(text, images, origin=origin + "/chat-proxy")
+                    model_label = self.brain.last_model_label
+                else:
+                    # GLM 直连（含 fallback_api 备用）
+                    reply = self.glm.chat(text, images or None, origin=origin)
+                    model_label = self.glm.last_model
+                if failed:
+                    log(f"巡视改走 {which} 成功（{'；'.join(failed)[:240]}）")
+                break
+            except AIOnlineError as e:
+                failed.append(f"{which}: {e}")
+        if not reply:
+            log(f"自动巡视失败: {'；'.join(failed)}")
+            self.ui.put(("notice", f"（自动巡视失败: {failed[-1][:100]}）"))
+            return
         log(f"自动巡视回复全文:\n{reply}")
         person_present = None
         if adaptive:
@@ -1807,7 +1819,8 @@ class BuddyApp:
                     self._autochat_call(p["text"], p.get("img", ""), p.get("label", ""),
                                         p.get("extra_imgs"), p.get("adaptive", False),
                                         p.get("record_presence", True),
-                                        p.get("brain_note"), p.get("seg_pause"))
+                                        p.get("brain_note"), p.get("seg_pause"),
+                                        p.get("prefer_chat_proxy", False))
                 continue
 
             # 优先级：截图问话 > 文字主动 > 自动巡视 > 战况事件 > 连麦续说
@@ -1822,7 +1835,8 @@ class BuddyApp:
                 self._autochat_call(p["text"], p.get("img", ""), p.get("label", ""),
                                     p.get("extra_imgs"), p.get("adaptive", False),
                                     p.get("record_presence", True),
-                                    p.get("brain_note"), p.get("seg_pause"))
+                                    p.get("brain_note"), p.get("seg_pause"),
+                                    p.get("prefer_chat_proxy", False))
 
             now = time.time()
             if self.pending_events and not self._ai_buddy:
@@ -2467,20 +2481,23 @@ class BuddyApp:
                     }))
                 continue
             if cmd == "email_msg":
-                # chat-proxy 163 邮箱 IMAP 监听：{"cmd":"email_msg","text":"摘要"}
+                # chat-proxy 163 邮箱 IMAP 监听：{"cmd":"email_msg","text":"发件人+主题+正文"}
                 email_text = str(msg.get("text") or "")
                 if email_text:
                     prompt = (
-                        "你是用户的陪玩搭档。用户的网易邮箱刚收到新邮件，内容如下：\n"
+                        "你是用户的陪玩搭档。用户的网易邮箱刚收到新邮件，发件人、主题和正文如下：\n"
                         f"{email_text}\n"
-                        "像熟人一样用口语提醒用户：谁发的、主题大概啥；一两句说完别啰嗦；"
-                        "别提正文细节（你没看正文）；别用书面语、括号注释和 markdown。"
+                        "像熟人一样用口语提醒用户：谁发来的、邮件里到底说了什么事；"
+                        "以正文为准，别自己编主题或正文里没有的细节；一两句说完别啰嗦；"
+                        "如果是验证码/登录码邮件，把具体码准确告诉用户。"
+                        "别用书面语、括号注释和 markdown。"
                         "回复只写一段：「日：」开头写日语台词短句（供语音朗读），"
                         "下一行「中：」开头写它的中文字幕翻译。"
                     ) + self.voice_style
                     self.jobs.put(("autochat", {
                         "text": prompt, "img": "", "label": "163邮件",
                         "record_presence": False,
+                        "prefer_chat_proxy": True,
                         "brain_note": f"用户收到新邮件：{email_text}",
                     }))
                 continue
