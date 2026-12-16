@@ -1554,6 +1554,8 @@ class BuddyApp:
             origin=origin_label,
             source=source,
             reply_ctx=reply_ctx,
+            # QQ 群由 qqbot_bridge 一次带多条群消息进 prompt；群聊不读也不写共享历史。
+            use_history=(source != "qqgroup"),
         )
         duration_ms = int((time.time() - started) * 1000)
         if not reply:
@@ -2012,25 +2014,27 @@ class BuddyApp:
               images: list[str] | None = None, requeue_on_fail: bool = False,
               allow_worker: bool = True, origin: str = "",
               source: str | None = None, *, allow_devin: bool | None = None,
-              reply_ctx: dict | None = None) -> str:
+              reply_ctx: dict | None = None, use_history: bool = True) -> str:
         if allow_devin is not None:
             allow_worker = allow_devin
         with self._chat_lock:
             return self._call_inner(
                 text, manual, images=images, requeue_on_fail=requeue_on_fail,
                 allow_worker=allow_worker, origin=origin, source=source,
-                reply_ctx=reply_ctx)
+                reply_ctx=reply_ctx, use_history=use_history)
 
     def _call_inner(self, text: str, manual: bool,
                     images: list[str] | None = None, requeue_on_fail: bool = False,
                     allow_worker: bool = True, origin: str = "",
                     source: str | None = None,
-                    reply_ctx: dict | None = None) -> str:
+                    reply_ctx: dict | None = None,
+                    use_history: bool = True) -> str:
         chat_meta: dict = {}
         try:
             self._ai_busy += 1
             reply = self.brain.chat(text, self._snapshot(), images=images,
-                                    origin=origin, meta_out=chat_meta)
+                                    origin=origin, meta_out=chat_meta,
+                                    use_history=use_history)
         except AIOnlineError as e:
             log(f"AI 离线: {e}")
             if not self.ai_offline_shown:

@@ -217,6 +217,19 @@ def main() -> None:
         brain_fast.chat("第二句", None)
         assert len(brain_fast.history) == 2, "应已重置只留最新一轮"
 
+        # QQ 群：多条群消息由 qqbot_bridge 放进当次 prompt；不读也不写 BuddyBrain 共享历史。
+        brain_group = BuddyBrain(url, "测试人设", reset_minutes=60)
+        brain_group.history = [{"role": "user", "content": "不该带上的旧历史"},
+                               {"role": "assistant", "content": "旧回复"}]
+        r_group = brain_group.chat("群里的新消息", None, use_history=False)
+        assert r_group.startswith("收到："), r_group
+        assert len(brain_group.history) == 2, brain_group.history
+        assert all("群里的新消息" not in str(m.get("content")) for m in brain_group.history), \
+            brain_group.history
+        sent_msgs = MockProxy.last_body["messages"]
+        assert all("不该带上的旧历史" not in str(m.get("content")) for m in sent_msgs), sent_msgs
+        assert any("群里的新消息" in str(m.get("content")) for m in sent_msgs), sent_msgs
+
         # 3.5) 视觉消息形状：images → OpenAI content 数组（image_url 部件）
         r3 = brain.chat("这波打得好吗", w.state, images=["QUJD"])  # QUJD = "ABC" 的 b64
         assert r3.startswith("收到："), r3
@@ -1568,13 +1581,15 @@ def main() -> None:
     class _WebChatStub:
         def __init__(self):
             self.spoke = 0
+            self.call_kwargs = []
             self.ui = types.SimpleNamespace(put=lambda *_a, **_k: None)
             self.brain = types.SimpleNamespace(last_model_label="")
 
         def _user_spoke(self):
             self.spoke += 1
 
-        def _call(self, *_a, **_k):
+        def _call(self, *_a, **k):
+            self.call_kwargs.append(k)
             return "日：はい\n中：在的"
 
     for remote in ("qq", "wechat", "qqgroup"):
@@ -1582,9 +1597,12 @@ def main() -> None:
         out = gb_main.BuddyApp.web_chat(stub, {"text": "在吗", "source": remote})
         assert out.get("ok") is True and stub.spoke == 0, (remote, stub.spoke, out)
         assert out.get("reply") == "在的", (remote, out)
+        assert stub.call_kwargs[-1].get("use_history") is (remote != "qqgroup"), \
+            (remote, stub.call_kwargs)
     stub = _WebChatStub()
     out = gb_main.BuddyApp.web_chat(stub, {"text": "在吗", "source": "webchat"})
     assert out.get("ok") is True and stub.spoke == 1, (stub.spoke, out)
+    assert stub.call_kwargs[-1].get("use_history") is True, stub.call_kwargs
 
     # 邮件/纯文本通知优先走 chat-proxy（当前 opencode-go 秒回），不要先等 GLM 直连失败。
     class _AutoChatStub:

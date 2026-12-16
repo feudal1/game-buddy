@@ -425,10 +425,11 @@ class BuddyBrain:
         images: list[str] | None = None,
         origin: str = "",
         meta_out: dict | None = None,
+        use_history: bool = True,
     ) -> str:
         with self._lock:
             return self._chat_unlocked(user_text, state, images=images, origin=origin,
-                                       meta_out=meta_out)
+                                       meta_out=meta_out, use_history=use_history)
 
     def _chat_unlocked(
         self,
@@ -437,11 +438,13 @@ class BuddyBrain:
         images: list[str] | None = None,
         origin: str = "",
         meta_out: dict | None = None,
+        use_history: bool = True,
     ) -> str:
         """发一轮对话，返回回复文本；失败抛 AIOnlineError。
 
         images: JPEG base64 列表（框选截图）。带图时 chat-proxy 自动路由到
         通义 qwen-vl（OpenAI 兼容 content 数组）。
+        use_history=False：不读共享滚动历史，也不把这轮写回去（QQ 群走这条）。
         """
         self._maybe_reset()
         input_text = user_text or ("（截图）看看现在什么情况" if images else "")
@@ -463,7 +466,7 @@ class BuddyBrain:
             user_msg = {"role": "user", "content": input_text + _FORMAT_TAIL}
         system_parts = self._system_parts(state)
         system_text = "".join(str(p.get("text") or "") for p in system_parts)
-        history_slice = self.history[-HISTORY_KEEP:]
+        history_slice = self.history[-HISTORY_KEEP:] if use_history else []
         messages = (
             [{"role": "system", "content": system_text}]
             + history_slice
@@ -498,10 +501,11 @@ class BuddyBrain:
         # chat-proxy 按历史里有 image_url 全程误判视觉路由）和格式尾注
         # （同一句话在 12 条历史里重复五六遍的指令噪音）；发送版保持原样。
         store_text = input_text + (f"\n[截图×{len(images)}]" if images else "")
-        self.history.append({"role": "user", "content": store_text})
-        self.history.append({"role": "assistant", "content": reply})
-        if meta_out is not None:
-            meta_out["assistant_idx"] = len(self.history) - 1
+        if use_history:
+            self.history.append({"role": "user", "content": store_text})
+            self.history.append({"role": "assistant", "content": reply})
+            if meta_out is not None:
+                meta_out["assistant_idx"] = len(self.history) - 1
         return reply
 
     def _request(self, messages: list[dict]) -> str:
