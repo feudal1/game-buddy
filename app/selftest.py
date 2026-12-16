@@ -1098,22 +1098,13 @@ def main() -> None:
                                        topics=_fake_topics)
     assert pick["session_id"] == "", pick
 
-    with TemporaryDirectory() as tdt:
-        h = Path(tdt)
-        cdir = h / "storages" / "session_projcache" / "sessions"
-        cdir.mkdir(parents=True)
-        (cdir / "session-one.json").write_text(json.dumps({"record": {
-            "identity": {"cwd": "E:/code", "createdAt": 1000},
-            "rows": {"title": {"val": "四足机器人"},
-                     "sessionListMetadata": {"val": {"blank": False, "lastPromptAt": 2000}},
-                     "turnOutline": {"val": {"turns": [{"prompt": "装轮子", "response": "好了"}]}}}}}),
-            encoding="utf-8")
-        (cdir / "session-two.json").write_text(json.dumps({"record": {
-            "identity": {"cwd": "E:/other"},
-            "rows": {"title": {"val": "别的目录"},
-                     "sessionListMetadata": {"val": {"blank": False}}}}}), encoding="utf-8")
-        listed = dshtasks.list_dsh_topics(cwd="E:/code", home=str(h))
-        assert [t["id"] for t in listed] == ["session-one"], listed
+    # 话题目录读取（Node 脚本真实扫会话文件由外部测试；这里 mock 读取结果）
+    with patch("dshtasks._read_topics_via_node", return_value=[
+        {"id": "session-b", "title": "后", "last_prompt_at": 2, "prompt": "", "response": ""},
+        {"id": "session-a", "title": "前", "last_prompt_at": 1, "prompt": "", "response": ""},
+    ]):
+        listed = dshtasks.list_dsh_topics(cwd="E:/code", limit=1)
+    assert [t["id"] for t in listed] == ["session-b"], listed
 
     dsh_done = []
     with patch("dshtasks._pick_and_run",
@@ -1131,17 +1122,47 @@ def main() -> None:
     assert not bad_ok and bad_err
 
     with TemporaryDirectory() as tdt:
-        fake = Path(tdt) / "fake_dsh.py"
+        fake = Path(tdt) / "fake_acp.py"
         fake.write_text(
-            "import json\n"
-            "print(json.dumps({'type': 'session', 'sessionId': 'session-fake'}))\n"
-            "print(json.dumps({'type': 'final', 'text': 'done'}))\n",
+            "import json, sys\n"
+            "for line in sys.stdin:\n"
+            "    line = line.strip()\n"
+            "    if not line:\n"
+            "        continue\n"
+            "    try:\n"
+            "        msg = json.loads(line)\n"
+            "    except Exception:\n"
+            "        continue\n"
+            "    mid = msg.get('id')\n"
+            "    method = msg.get('method')\n"
+            "    if method == 'initialize':\n"
+            "        result = {'protocolVersion': 1}\n"
+            "    elif method == 'session/new':\n"
+            "        result = {'sessionId': 'session-new', 'configOptions': []}\n"
+            "    elif method == 'session/resume':\n"
+            "        result = {'configOptions': []}\n"
+            "    elif method == 'session/prompt':\n"
+            "        sid = (msg.get('params') or {}).get('sessionId')\n"
+            "        notif = {'jsonrpc': '2.0', 'method': 'session/update', 'params': {\n"
+            "            'sessionId': sid, 'update': {'sessionUpdate': 'agent_message_chunk',\n"
+            "            'content': {'type': 'text', 'text': 'done'}}}}\n"
+            "        sys.stdout.write(json.dumps(notif) + '\\n')\n"
+            "        sys.stdout.flush()\n"
+            "        result = {'stopReason': 'end_turn'}\n"
+            "    else:\n"
+            "        result = {}\n"
+            "    sys.stdout.write(json.dumps({'jsonrpc': '2.0', 'id': mid, 'result': result}) + '\\n')\n"
+            "    sys.stdout.flush()\n",
             encoding="utf-8",
         )
         reply, sid = dshtasks.run_dsh_task(
-            "测试", dsh_bin=str(fake), node=sys.executable, log=lambda _m: None,
-            timeout_sec=30)
-        assert reply == "done" and sid == "session-fake", (reply, sid)
+            "测试", dsh_bin=str(fake), node=sys.executable, cwd=tdt,
+            log=lambda _m: None, timeout_sec=30)
+        assert reply == "done" and sid == "session-new", (reply, sid)
+        reply2, sid2 = dshtasks.run_dsh_task(
+            "测试续", session_id="session-old", dsh_bin=str(fake), node=sys.executable,
+            cwd=tdt, log=lambda _m: None, timeout_sec=30)
+        assert reply2 == "done" and sid2 == "session-old", (reply2, sid2)
 
     # DSH 派遣规则随配置开关；关掉时 system 里不该出现
     import config as _dsh_cfgmod

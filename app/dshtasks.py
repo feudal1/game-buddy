@@ -3,32 +3,36 @@
 用户决定：
   - 普通对话不接触 DSH 话题表；
   - 单独一个「中转 AI」从 DSH 已有会话里挑相关话题续聊，挑不到就新建；
-  - 执行用 DSH（headless profile），不再用 OpenCode。
+  - 执行用 DSH，不再用 OpenCode。
 
 流程：
   1. 陪玩 AI 回复里带 <dsh>任务描述</dsh>（标签不进字幕）。
   2. 后台线程调用中转 AI（chat-proxy plainCompletion），给它一份精简的
      DSH 话题目录（标题 / 最近活跃 / 最后一轮问答摘要），让它选编号或新建。
-  3. 跑 `dsh headless --patch dsh_headless_patch.yml --json [--session-id id] <prompt>`，
-     解析 NDJSON 里最后的 {"type":"final","text":...}。
+  3. 启动 `dsh acp --patch dsh_acp_patch.yml`，用 ACP 协议
+     session/resume（已有话题，含网页里建的 standard 会话）或 session/new，
+     再 session/prompt 拿到最终中文正文。
   4. 结果经 devin_done（worker=dsh）回陪玩 AI 用口语转述；来源是 QQ 私聊时
      由陪玩主进程另外推回 QQ（reply_ctx 不在这里处理）。
 
-话题目录读的是 DSH 的 projection cache（storages/session_projcache），不拆
-会话 zstd 全文；一轮只有几千字，成本很低。
+为什么不用 headless：`dsh headless` 的 one-shot runner 拒绝
+agentPreset=standard 的会话（网页会话都是 standard），只能新建；ACP 可以
+resume 这些会话。话题目录由 `dsh_topics.mjs` 直接从会话文件读（网页/ACP
+建的都能看到），不依赖 session_projcache。
 """
 from __future__ import annotations
 
 import json
 import os
+import queue
 import re
 import shutil
 import subprocess
 import sys
 import threading
 import time
-import urllib.error
 import urllib.request
+from collections import deque
 from pathlib import Path
 
 TAG_RE = re.compile(r"<dsh>(.*?)</dsh>", re.S | re.I)
@@ -37,7 +41,8 @@ MAX_CONCURRENT = 2
 DEFAULT_CWD = "E:/code"
 DEFAULT_DSH_BIN = "E:/code/ts-assistant/node_modules/@deepseek-ai/dsh/lib/bin.js"
 APP_DIR = Path(__file__).resolve().parent
-DEFAULT_PATCH = str(APP_DIR / "dsh_headless_patch.yml")
+DEFAULT_PATCH = str(APP_DIR / "dsh_acp_patch.yml")
+DEFAULT_TOPIC_HELPER = APP_DIR / "dsh_topics.mjs"
 DEFAULT_TIMEOUT_SEC = 1800
 DEFAULT_TOPIC_LIMIT = 30
 DEFAULT_TOPIC_CHARS = 160
@@ -55,6 +60,10 @@ class SessionBusy(RuntimeError):
     """选中的 DSH 会话被占用/写不进去，调用方应改新建会话。"""
 
 
+class _AcpError(RuntimeError):
+    """DSH ACP 返回的 JSON-RPC error。"""
+
+
 # ---------------------------------------------------------------- 标签 / 提示词
 
 def extract_dsh_tasks(reply: str) -> tuple[str, list[str]]:
@@ -68,14 +77,14 @@ def extract_dsh_tasks(reply: str) -> tuple[str, list[str]]:
 
 
 def build_dispatch_prompt(task: str) -> str:
+    # 任务放最前：DSH 的会话标题会从第一句生成，话题目录里才认得出这件事。
     return (
-        "你是本机的 DeepSeek Harness 代理。用户的游戏陪玩 AI 在对话里把下面这件事委派给你，"
+        task.strip() + "\n\n"
+        "（你是本机的 DeepSeek Harness 代理。用户的游戏陪玩 AI 把上面这件事委派给你，"
         "它自己动不了手，你是它的后台执行者。什么活都归你：改/查代码仓库、跑命令、"
         "联网搜资料（arXiv、网页、文档）、读文件、装机、算数据、盯进度，都在范围内；"
-        "需要哪个 skill 自己挑，别问它有没有。\n\n"
-        "任务描述（陪玩 AI 转过来的用户原话，可能没说清在哪个仓库/哪个文件——"
-        "**那些你自己去 `E:\\code` 里找**）：\n"
-        + task.strip() + "\n\n"
+        "需要哪个 skill 自己挑，别问它有没有。任务可能没说清在哪个仓库/哪个文件——"
+        "那些你自己去 `E:\\code` 里找。）\n\n"
         "要求：\n"
         "1. 先读 `E:\\code\\AGENTS.md` 的仓库总表，判断该进哪个子仓库，再读那个仓库的 AGENTS.md "
         "并严格遵守（尤其各仓库 git 提交/推送规矩）。找不到就按关键词全局搜，别反问。\n"
@@ -88,11 +97,13 @@ def build_dispatch_prompt(task: str) -> str:
 
 
 def build_resume_prompt(task: str) -> str:
+    # 同上：任务在最前，话题目录的「最近一问」才是真正的任务。
     return (
-        "（陪玩 AI 从 QQ/别的入口转来一条新任务，接着这个会话已有的话题做，别重复开场）\n"
-        + task.strip() + "\n\n"
-        "要求：在这个会话里自己完成，不要再转派给 OpenCode；做完用中文一两段口语给结论，"
-        "说清结果/链接/做了什么/还要不要后续；别用 markdown 列表，别只回「已处理」。"
+        task.strip() + "\n\n"
+        "（陪玩 AI 从 QQ/别的入口转来这条新任务，接着这个会话已有的话题做，别重复开场。"
+        "优先直接用本会话里已有的信息回答，不要重复搜索/验证；需要动手时再动手。"
+        "在这个会话里自己完成，不要再转派给 OpenCode；做完用中文一两段口语给结论，"
+        "说清结果/链接/做了什么/还要不要后续；别用 markdown 列表，别只回「已处理」。）"
     )
 
 
@@ -105,17 +116,6 @@ def _dsh_home(home: str | None = None) -> Path:
     return Path(raw) if raw else Path.home() / ".dsh"
 
 
-def _same_dir(a, b) -> bool:
-    if not a or not b:
-        return False
-    try:
-        na = os.path.normcase(os.path.normpath(os.path.abspath(os.path.expanduser(str(a)))))
-        nb = os.path.normcase(os.path.normpath(os.path.abspath(os.path.expanduser(str(b)))))
-    except (OSError, ValueError):
-        return False
-    return na == nb
-
-
 def _squash(text, limit: int = DEFAULT_TOPIC_CHARS) -> str:
     s = re.sub(r"\s+", " ", str(text or "")).strip()
     if limit > 0 and len(s) > limit:
@@ -123,58 +123,61 @@ def _squash(text, limit: int = DEFAULT_TOPIC_CHARS) -> str:
     return s
 
 
-def list_dsh_topics(cwd: str = DEFAULT_CWD, limit: int = DEFAULT_TOPIC_LIMIT,
-                    home: str | None = None) -> list[dict]:
-    """读 DSH projection cache，列同工作区的已有话题（按最近活跃排序）。
-
-    只列主会话：id 需是 `session-...`（DSH 子代理会话 id 是裸 uuid，且没有标题），
-    没有标题或还是空白的会话也跳过。
-    """
-    cache_dir = _dsh_home(home) / "storages" / "session_projcache" / "sessions"
-    if not cache_dir.is_dir():
+def _read_topics_via_node(cwd: str = DEFAULT_CWD, limit: int = DEFAULT_TOPIC_LIMIT,
+                          home: str | None = None) -> list[dict]:
+    """调 dsh_topics.mjs 扫 DSH 会话文件，返回话题列表（不含缓存）。"""
+    node = shutil.which("node") or shutil.which("node.exe") or "node"
+    helper = DEFAULT_TOPIC_HELPER
+    if not helper.is_file():
+        raise RuntimeError(f"找不到 DSH 话题脚本：{helper}")
+    env = os.environ.copy()
+    if home:
+        env["DSH_HOME"] = str(home)
+    try:
+        proc = subprocess.run(
+            [str(node), str(helper), str(cwd), str(max(1, int(limit)))],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=60, env=env,
+            creationflags=(subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0),
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError("读取 DSH 话题超时（>60s）") from exc
+    except OSError as exc:
+        raise RuntimeError(f"读取 DSH 话题失败：{exc}") from exc
+    if proc.returncode != 0:
+        raise RuntimeError(f"读取 DSH 话题失败：{(proc.stderr or proc.stdout)[-300:]}")
+    try:
+        data = json.loads(proc.stdout or "{}")
+    except ValueError as exc:
+        raise RuntimeError(f"DSH 话题脚本回了非 JSON：{(proc.stdout or '')[:200]}") from exc
+    rows = data.get("topics") if isinstance(data, dict) else None
+    if not isinstance(rows, list):
         return []
     out: list[dict] = []
-    for path in cache_dir.glob("*.json"):
-        sid = path.stem
-        if not sid.startswith("session-"):
+    for t in rows:
+        if not isinstance(t, dict):
             continue
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        sid = str(t.get("id") or "").strip()
+        title = str(t.get("title") or "").strip()
+        if not sid or not title:
             continue
-        record = data.get("record") if isinstance(data, dict) else None
-        if not isinstance(record, dict):
-            continue
-        ident = record.get("identity") or {}
-        if not _same_dir(ident.get("cwd"), cwd):
-            continue
-        rows = record.get("rows") or {}
-        title = str(((rows.get("title") or {}).get("val")) or "").strip()
-        if not title:
-            continue
-        meta = ((rows.get("sessionListMetadata") or {}).get("val")) or {}
-        if not isinstance(meta, dict):
-            meta = {}
-        if meta.get("blank"):
-            continue
-        try:
-            last_at = float(meta.get("lastPromptAt") or ident.get("createdAt") or 0)
-        except (TypeError, ValueError):
-            last_at = 0.0
-        outline = (((rows.get("turnOutline") or {}).get("val")) or {}).get("turns") or []
-        last = outline[-1] if isinstance(outline, list) and outline else {}
-        if not isinstance(last, dict):
-            last = {}
         out.append({
             "id": sid,
             "title": title,
-            "cwd": str(ident.get("cwd") or ""),
-            "last_prompt_at": last_at,
-            "prompt": _squash(last.get("prompt")),
-            "response": _squash(last.get("response")),
+            "cwd": str(t.get("cwd") or ""),
+            "last_prompt_at": float(t.get("last_prompt_at") or 0),
+            "prompt": str(t.get("prompt") or ""),
+            "response": str(t.get("response") or ""),
         })
-    out.sort(key=lambda t: t["last_prompt_at"], reverse=True)
-    return out[: max(0, int(limit or DEFAULT_TOPIC_LIMIT))]
+    return out
+
+
+def list_dsh_topics(cwd: str = DEFAULT_CWD, limit: int = DEFAULT_TOPIC_LIMIT,
+                    home: str | None = None) -> list[dict]:
+    """列同工作区的已有 DSH 话题（按最近活跃排序）。"""
+    topics = _read_topics_via_node(cwd, limit, home)
+    topics.sort(key=lambda t: t["last_prompt_at"], reverse=True)
+    return topics[: max(0, int(limit or DEFAULT_TOPIC_LIMIT))]
 
 
 def format_topics_for_prompt(topics: list[dict]) -> str:
@@ -227,9 +230,13 @@ def pick_dsh_topic(task: str, *, chat_url: str, provider: str = "", model: str =
                    home: str | None = None, limit: int = DEFAULT_TOPIC_LIMIT,
                    timeout: float = 45.0, log=print) -> dict:
     """中转 AI：从已有 DSH 话题里挑一个编号，或 0=新建。返回选中项（含 session_id）。"""
-    if topics is None:
-        topics = list_dsh_topics(cwd=cwd, limit=limit, home=home)
     empty = {"session_id": "", "index": 0, "title": "", "reason": ""}
+    if topics is None:
+        try:
+            topics = list_dsh_topics(cwd=cwd, limit=limit, home=home)
+        except Exception as exc:  # noqa: BLE001
+            log(f"DSH 中转读话题失败，改新建：{exc}")
+            topics = []
     if not topics:
         return {**empty, "reason": "没有可续的 DSH 话题"}
     if not chat_url:
@@ -278,7 +285,7 @@ def pick_dsh_topic(task: str, *, chat_url: str, provider: str = "", model: str =
     return {**empty, "reason": reason or "新建会话"}
 
 
-# ---------------------------------------------------------------- DSH 进程
+# ---------------------------------------------------------------- 凭据 / DSH ACP
 
 def _load_dsh_refs(home: str | None = None) -> dict[str, str]:
     path = _dsh_home(home) / ".credentials.yaml"
@@ -304,7 +311,7 @@ def _load_dsh_refs(home: str | None = None) -> dict[str, str]:
 
 
 def _opencode_auth_key() -> str:
-    """DSH headless 的 credentials 插件没捞到 ref 时，退回 OpenCode 登录态。"""
+    """DSH ACP 的 credentials 插件没捞到 ref 时，退回 OpenCode 登录态。"""
     p = Path.home() / ".local" / "share" / "opencode" / "auth.json"
     try:
         data = json.loads(p.read_text(encoding="utf-8"))
@@ -323,14 +330,212 @@ def _dsh_env(home: str | None = None) -> dict[str, str]:
         key = _opencode_auth_key()
         if key:
             env["OPENCODE_API_KEY"] = key
+    # 派遣任务完全自动，不弹审批
+    env["DSH_PERMISSION_MODE"] = "danger-full-access"
     return env
+
+
+def _is_session_unavailable(text: str) -> bool:
+    low = text.lower()
+    return any(k in low for k in (
+        "already active", "already owned", "sessionalreadyowned",
+        "not resumable", "unknown session", "does not exist", "not found",
+    ))
+
+
+class _AcpClient:
+    """一次性 dsh acp stdio 客户端：initialize → resume/new → prompt → close。"""
+
+    def __init__(self, node: str, dsh_bin: str, patch: str, cwd: str,
+                 timeout_sec: int, home: str | None, log=print):
+        self.cwd = str(cwd)
+        self.log = log
+        self._deadline = time.time() + max(30, int(timeout_sec))
+        cmd = [str(node), str(dsh_bin), "acp", "--patch", str(patch)]
+        self.proc = subprocess.Popen(
+            cmd, cwd=self.cwd, env=_dsh_env(home), stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            encoding="utf-8", errors="replace", bufsize=1,
+            creationflags=(subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0),
+        )
+        self._q: queue.Queue = queue.Queue()
+        self._err: deque[str] = deque(maxlen=40)
+        self._next_id = 0
+        self._chunks: list[str] = []
+        self._summaries: list[str] = []
+        threading.Thread(target=self._pump_stdout, daemon=True).start()
+        threading.Thread(target=self._pump_stderr, daemon=True).start()
+        self._request("initialize", {
+            "protocolVersion": 1,
+            "clientInfo": {"name": "game-buddy-dsh", "version": "1.0"},
+            "capabilities": {},
+        }, timeout=60)
+
+    def _pump_stdout(self) -> None:
+        try:
+            for line in self.proc.stdout:
+                line = line.strip()
+                if line:
+                    self._q.put(line)
+        except Exception:  # noqa: BLE001
+            pass
+        finally:
+            self._q.put(None)
+
+    def _pump_stderr(self) -> None:
+        try:
+            for line in self.proc.stderr:
+                line = line.strip()
+                if line:
+                    self._err.append(line[:400])
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _remaining(self) -> float:
+        return max(1.0, self._deadline - time.time())
+
+    def _write(self, obj: dict) -> None:
+        if self.proc.stdin is None:
+            raise RuntimeError("DSH ACP stdin 已关闭")
+        try:
+            self.proc.stdin.write(json.dumps(obj, ensure_ascii=False) + "\n")
+            self.proc.stdin.flush()
+        except OSError as exc:
+            raise RuntimeError(f"写 DSH ACP 请求失败：{exc}") from exc
+
+    def _request(self, method: str, params: dict, *, timeout: float | None = None) -> dict:
+        self._next_id += 1
+        rid = self._next_id
+        self._write({"jsonrpc": "2.0", "id": rid, "method": method, "params": params})
+        end = time.time() + (float(timeout) if timeout else self._remaining())
+        while time.time() < end:
+            try:
+                raw = self._q.get(timeout=min(0.5, max(0.05, end - time.time())))
+            except queue.Empty:
+                if self.proc.poll() is not None:
+                    raise RuntimeError(
+                        f"DSH ACP 提前退出（{self.proc.returncode}）：{' | '.join(self._err)[-500:]}")
+                continue
+            if raw is None:
+                raise RuntimeError(f"DSH ACP 已退出：{' | '.join(self._err)[-500:]}")
+            try:
+                msg = json.loads(raw)
+            except ValueError:
+                self._err.append(raw[:300])
+                continue
+            if not isinstance(msg, dict):
+                continue
+            if msg.get("id") == rid and ("result" in msg or "error" in msg):
+                if "error" in msg:
+                    err = msg.get("error") or {}
+                    text = str(err.get("message") if isinstance(err, dict) else err)
+                    raise _AcpError(text)
+                res = msg.get("result")
+                return res if isinstance(res, dict) else {}
+            if "id" in msg and msg.get("method"):
+                self._server_request(msg)
+                continue
+            if msg.get("method") == "session/update":
+                self._handle_update(msg)
+        raise RuntimeError(f"DSH ACP 等待 {method} 超时")
+
+    def _server_request(self, msg: dict) -> None:
+        if msg.get("method") == "session/request_permission":
+            params = msg.get("params") or {}
+            options = params.get("options") if isinstance(params, dict) else None
+            options = options if isinstance(options, list) else []
+            pick = None
+            for kind in ("allow_once", "allow_always", "allow"):
+                for opt in options:
+                    if isinstance(opt, dict) and str(opt.get("kind") or "") == kind:
+                        pick = opt
+                        break
+                if pick:
+                    break
+            if pick is None:
+                for opt in options:
+                    if isinstance(opt, dict) and str(opt.get("kind") or "").startswith("allow"):
+                        pick = opt
+                        break
+            outcome = ({"outcome": "selected", "optionId": pick.get("optionId")}
+                       if pick else {"outcome": "cancelled"})
+            self._write({"jsonrpc": "2.0", "id": msg.get("id"),
+                         "result": {"outcome": outcome}})
+            return
+        # 其它 server request 不支持；回错误别卡住
+        self._write({"jsonrpc": "2.0", "id": msg.get("id"),
+                     "error": {"code": -32601, "message": "not supported"}})
+
+    def _handle_update(self, msg: dict) -> None:
+        params = msg.get("params") or {}
+        if not isinstance(params, dict):
+            return
+        update = params.get("update") or {}
+        if not isinstance(update, dict):
+            return
+        if update.get("sessionUpdate") == "agent_message_chunk":
+            content = update.get("content") or {}
+            if isinstance(content, dict) and content.get("type") == "text":
+                self._chunks.append(str(content.get("text") or ""))
+        elif update.get("sessionUpdate") == "tool_call":
+            title = str(update.get("title") or update.get("toolCallId") or "")
+            if title:
+                self._summaries.append(title[:80])
+
+    def new_session(self) -> str:
+        res = self._request("session/new", {"cwd": self.cwd, "mcpServers": []})
+        sid = str(res.get("sessionId") or "")
+        if not sid:
+            raise RuntimeError(f"DSH ACP 没给会话 id：{str(res)[:200]}")
+        return sid
+
+    def resume_session(self, session_id: str) -> None:
+        self._request("session/resume", {
+            "sessionId": session_id, "cwd": self.cwd, "mcpServers": [],
+        })
+
+    def prompt(self, session_id: str, text: str) -> str:
+        self._chunks = []
+        self._summaries = []
+        res = self._request("session/prompt", {
+            "sessionId": session_id,
+            "prompt": [{"type": "text", "text": text}],
+        })
+        reply = "".join(self._chunks).strip()
+        if not reply:
+            stop = str(res.get("stopReason") or "")
+            raise RuntimeError(f"DSH 做完了但没有文字总结（会话 {session_id}，stopReason={stop or '?'}）")
+        return reply
+
+    def close_session(self, session_id: str) -> None:
+        if not session_id:
+            return
+        try:
+            self._request("session/close", {"sessionId": session_id}, timeout=30)
+        except Exception:  # noqa: BLE001 - 关会话失败不影响结果
+            pass
+
+    def close(self) -> None:
+        try:
+            if self.proc.stdin is not None:
+                self.proc.stdin.close()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            self.proc.terminate()
+            self.proc.wait(timeout=5)
+        except Exception:  # noqa: BLE001
+            try:
+                self.proc.kill()
+            except Exception:  # noqa: BLE001
+                pass
 
 
 def run_dsh_task(task: str, *, session_id: str = "", cwd: str = DEFAULT_CWD,
                  dsh_bin: str = DEFAULT_DSH_BIN, patch: str = "", node: str = "",
                  timeout_sec: int = DEFAULT_TIMEOUT_SEC, log=print,
                  home: str | None = None) -> tuple[str, str]:
-    """跑一次 DSH headless（resume 或新建），返回（最终中文正文, session id）。"""
+    """跑一次 DSH ACP（resume 或新建），返回（最终中文正文, session id）。"""
     task = (task or "").strip()
     if not task:
         raise RuntimeError("任务为空")
@@ -340,65 +545,32 @@ def run_dsh_task(task: str, *, session_id: str = "", cwd: str = DEFAULT_CWD,
         raise RuntimeError(f"找不到 DSH 入口：{dsh_bin}")
     patch_path = str(patch or DEFAULT_PATCH)
     if not Path(patch_path).is_file():
-        raise RuntimeError(f"找不到 DSH headless patch：{patch_path}")
+        raise RuntimeError(f"找不到 DSH ACP patch：{patch_path}")
     prompt = build_resume_prompt(task) if session_id else build_dispatch_prompt(task)
-    cmd = [str(node), dsh_bin, "headless", "--patch", patch_path, "--json"]
-    if session_id:
-        cmd += ["--session-id", session_id]
-    cmd.append(prompt)
     started = time.time()
+    client = None
+    sid = ""
     try:
-        proc = subprocess.run(
-            cmd, cwd=str(cwd), env=_dsh_env(home), capture_output=True, text=True,
-            encoding="utf-8", errors="replace", timeout=max(30, int(timeout_sec)),
-            creationflags=(subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0),
-        )
-    except subprocess.TimeoutExpired as exc:
-        raise RuntimeError(
-            f"DSH 任务超时（>{int(timeout_sec)} 秒，会话 {session_id or '新会话'}）") from exc
-    except OSError as exc:
-        raise RuntimeError(f"启动 DSH 失败：{exc}") from exc
-
-    session_out = session_id
-    final = ""
-    err = ""
-    for line in (proc.stdout or "").splitlines():
-        line = line.strip()
-        if not line.startswith("{"):
-            continue
-        try:
-            ev = json.loads(line)
-        except ValueError:
-            continue
-        typ = ev.get("type")
-        if typ == "session":
-            session_out = str(ev.get("sessionId") or session_out)
-        elif typ == "final":
-            final = str(ev.get("text") or "")
-        elif typ == "status" and ev.get("phase") == "turn_end":
-            reason = ev.get("reason") or {}
-            if isinstance(reason, dict) and reason.get("kind") == "error":
-                e = reason.get("error") or {}
-                err = str(e.get("message") if isinstance(e, dict) else e) or "未知错误"
-        elif typ == "error":
-            err = str(ev.get("message") or ev.get("error") or "未知错误")
-    if not final and not err:
-        tail = (proc.stderr or proc.stdout or "").strip()
-        err = tail[-400:] if tail else f"退出码 {proc.returncode}"
-    if err:
-        text = f"{err} {proc.stderr or ''} {proc.stdout or ''}"
-        low = text.lower()
-        if "already owned" in low or "sessionalreadyowned" in low:
-            raise SessionBusy(f"DSH 会话 {session_id} 正在被占用：{err[:200]}")
-        if session_id and ("not found" in low or "不存在" in text):
-            raise SessionBusy(f"DSH 会话 {session_id} 不存在：{err[:200]}")
-        raise RuntimeError(f"DSH 任务失败：{err[:300]}")
-    if proc.returncode != 0:
-        raise RuntimeError(f"DSH 退出码 {proc.returncode}：{(proc.stderr or '')[-300:]}")
-    if not final.strip():
-        raise RuntimeError(f"DSH 做完了但没有文字总结（会话 {session_out}）")
-    log(f"DSH 回复 {len(final)} 字（会话 {session_out}，{time.time() - started:.1f}s）")
-    return final.strip(), session_out
+        client = _AcpClient(node, dsh_bin, patch_path, cwd, timeout_sec, home, log)
+        if session_id:
+            try:
+                client.resume_session(session_id)
+                sid = session_id
+                log(f"DSH ACP 续聊会话 {session_id}")
+            except _AcpError as exc:
+                if _is_session_unavailable(str(exc)):
+                    raise SessionBusy(str(exc)) from exc
+                raise
+        else:
+            sid = client.new_session()
+            log(f"DSH ACP 新建会话 {sid}")
+        reply = client.prompt(sid, prompt)
+        log(f"DSH 回复 {len(reply)} 字（会话 {sid}，{time.time() - started:.1f}s）")
+        return reply, sid
+    finally:
+        if client is not None:
+            client.close_session(sid)
+            client.close()
 
 
 # ---------------------------------------------------------------- 后台派遣
@@ -419,8 +591,12 @@ def _pick_and_run(task: str, cfg: dict, log=print) -> tuple[str, str]:
     home = cfg.get("dsh_home") or None
     session_id = ""
     if cfg.get("router", True):
-        topics = list_dsh_topics(cwd=cwd, home=home,
-                                 limit=int(cfg.get("topics_limit") or DEFAULT_TOPIC_LIMIT))
+        try:
+            topics = list_dsh_topics(cwd=cwd, home=home,
+                                     limit=int(cfg.get("topics_limit") or DEFAULT_TOPIC_LIMIT))
+        except Exception as exc:  # noqa: BLE001
+            log(f"DSH 中转读话题失败，改新建：{exc}")
+            topics = []
         chosen = pick_dsh_topic(
             task, chat_url=str(cfg.get("chat_url") or ""),
             provider=str(cfg.get("router_provider") or ""),

@@ -44,8 +44,8 @@ DEFAULTS: dict[str, Any] = {
         "timeout_sec": 1800,
         "api_key_file": "",
     },
-    # 陪玩派 DeepSeek Harness（<dsh> 标签）：中转 AI 选已有话题或新建，dsh headless 执行。
-    # router=false 时跳过中转直接新建会话；patch 空 = app/dsh_headless_patch.yml。
+    # 陪玩派 DeepSeek Harness（<dsh> 标签）：中转 AI 选已有话题或新建，dsh acp 执行。
+    # router=false 时跳过中转直接新建会话；patch 空 = app/dsh_acp_patch.yml。
     "dsh_buddy": {
         "context": True,
         "router": True,

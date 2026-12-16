@@ -1,6 +1,11 @@
-# Headless DSH 派遣覆盖层（陪玩 AI 的 <dsh> 后台任务用）。
-# 默认模型与 DSH Web 一致：opencode-go / deepseek-v4.1-flash；全自动不弹审批。
-# 通过 `dsh headless --patch <本文件>` 叠加，不改用户自己的 ~/.dsh/profiles/headless。
+# DSH ACP 派遣覆盖层（陪玩 AI 的 <dsh> 后台任务用）。
+# 通过 `dsh acp --patch <本文件>` 叠加，不改用户自己的 ~/.dsh/profiles/acp。
+# ACP 能 resume 网页里创建的 standard-preset 会话；headless 的 one-shot runner 不行。
+- id: acp
+  name: "@deepseek-ai/dsh-acp"
+  config:
+    provider: opencode-go
+    model: deepseek-v4.1-flash
 - id: agent-default-model
   name: "@deepseek-ai/dsh-agent-default-model"
   config:
