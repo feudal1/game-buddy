@@ -279,7 +279,7 @@ CONTEXT_PAGE = """<!doctype html>
   @media(max-width:900px){main{grid-template-columns:1fr}aside{order:2}#detail{order:1}}
 </style></head><body>
 <header>
-  <h1>AI陪玩上下文监控 <a href="/">← 陪玩记录</a><a href="/context">刷新</a></h1>
+  <h1>AI陪玩上下文监控 <a href="/" id="back">← 陪玩记录</a><a href="#" onclick="location.reload();return false">刷新</a></h1>
   <div id="stats">加载中…</div>
 </header>
 <main>
@@ -288,6 +288,8 @@ CONTEXT_PAGE = """<!doctype html>
 </main>
 <script>
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+// 经 chat-proxy 反代（/game-buddy-context/）打开时没有陪玩记录页，隐藏回跳链接。
+if (location.pathname.startsWith('/game-buddy-context')) document.getElementById('back').style.display = 'none';
 const fmtKb = n => n >= 1024*1024 ? (n/1024/1024).toFixed(1)+'MB' : Math.round(n/1024)+'KB';
 const palette = ['#1f6feb','#238636','#9e6a03','#8957e5','#da3633','#39c5cf','#f778ba','#6e7681','#79c0ff','#d29922','#56d4dd','#ff9bce'];
 let selectedId = 0;
@@ -391,7 +393,7 @@ function renderDetail(e){
 }
 async function loadDetail(id){
   try {
-    const e = await (await fetch('/api/context-monitor/'+id)).json();
+    const e = await (await fetch('api/context-monitor/'+id)).json();
     renderDetail(e);
   } catch(err) {
     document.getElementById('detail').innerHTML = '<div class="empty">详情加载失败：'+esc(err)+'</div>';
@@ -399,7 +401,7 @@ async function loadDetail(id){
 }
 async function load(){
   try {
-    const data = await (await fetch('/api/context-monitor?limit=80')).json();
+    const data = await (await fetch('api/context-monitor?limit=80')).json();
     latestEntries = data.entries || [];
     renderStats(data.stats || {});
     if (!selectedId && latestEntries.length) selectedId = latestEntries[0].id;
