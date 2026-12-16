@@ -116,6 +116,30 @@ def main() -> None:
     assert len(calls) == 2 and "fallback.invalid" in calls[1], calls
     key_file.unlink(missing_ok=True)
 
+    # 邮件通知这类一次性调用（vision_once）完全不带上下文：无历史、无 system/人设、无记忆注入。
+    one_shot = {}
+
+    class _OneShotResp:
+        def __enter__(self): return self
+        def __exit__(self, *_a): return False
+        def read(self): return json.dumps({"reply": "ok", "model": "test"}).encode()
+
+    def capture_once(req, timeout):
+        one_shot["body"] = json.loads(req.data.decode("utf-8"))
+        return _OneShotResp()
+
+    brain_once = BuddyBrain("http://example.invalid/api/chat", "测试人设")
+    brain_once.history = [{"role": "user", "content": "不该带上的旧上下文"},
+                          {"role": "assistant", "content": "旧回复"}]
+    with patch("urllib.request.urlopen", side_effect=capture_once):
+        assert brain_once.vision_once("邮件正文", []) == "ok"
+    sent = one_shot["body"]
+    assert sent.get("plainCompletion") is True and sent.get("noMemoryInject") is True, sent
+    assert len(sent["messages"]) == 1 and sent["messages"][0]["role"] == "user", sent["messages"]
+    dumped = json.dumps(sent, ensure_ascii=False)
+    assert "不该带上的旧上下文" not in dumped and "旧回复" not in dumped, dumped
+    assert "测试人设" not in dumped, dumped
+
     # 1) mock chat-proxy
     srv = ThreadingHTTPServer(("127.0.0.1", 0), MockProxy)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
