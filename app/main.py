@@ -78,6 +78,25 @@ def fmt_gap(sec: float) -> str:
     return f"{round(sec / 3600, 2):g} 小时"
 
 
+def build_email_notice(email_text: str) -> tuple[str, str]:
+    """163 邮件提醒：返回 (本轮 prompt, 写进 brain.history 的短占位)。
+
+    邮件全文只给当前这一轮提醒用一次；历史里只留短占位，后续上下文不再重复带全文。
+    """
+    prompt = (
+        "你是用户的陪玩搭档。用户的网易邮箱刚收到新邮件，发件人、主题和正文如下：\n"
+        f"{email_text}\n"
+        "像熟人一样用口语提醒用户：谁发来的、邮件里到底说了什么事；"
+        "以正文为准，别自己编主题或正文里没有的细节；一两句说完别啰嗦；"
+        "如果是验证码/登录码邮件，把具体码准确告诉用户。"
+        "别用书面语、括号注释和 markdown。"
+        "回复只写一段：「日：」开头写日语台词短句（供语音朗读），"
+        "下一行「中：」开头写它的中文字幕翻译。"
+    )
+    note = "用户刚收到一封新邮件，刚才已主动提醒过一次（邮件全文不留在后续上下文里）。"
+    return prompt, note
+
+
 def _last_input_idle_sec() -> float:
     """距上次键鼠输入的秒数（Win32 GetLastInputInfo）；取不到当没在用（inf）。"""
     class _LII(ctypes.Structure):
@@ -2484,21 +2503,15 @@ class BuddyApp:
                 # chat-proxy 163 邮箱 IMAP 监听：{"cmd":"email_msg","text":"发件人+主题+正文"}
                 email_text = str(msg.get("text") or "")
                 if email_text:
-                    prompt = (
-                        "你是用户的陪玩搭档。用户的网易邮箱刚收到新邮件，发件人、主题和正文如下：\n"
-                        f"{email_text}\n"
-                        "像熟人一样用口语提醒用户：谁发来的、邮件里到底说了什么事；"
-                        "以正文为准，别自己编主题或正文里没有的细节；一两句说完别啰嗦；"
-                        "如果是验证码/登录码邮件，把具体码准确告诉用户。"
-                        "别用书面语、括号注释和 markdown。"
-                        "回复只写一段：「日：」开头写日语台词短句（供语音朗读），"
-                        "下一行「中：」开头写它的中文字幕翻译。"
-                    ) + self.voice_style
+                    prompt, history_note = build_email_notice(email_text)
+                    prompt += self.voice_style
                     self.jobs.put(("autochat", {
                         "text": prompt, "img": "", "label": "163邮件",
                         "record_presence": False,
                         "prefer_chat_proxy": True,
-                        "brain_note": f"用户收到新邮件：{email_text}",
+                        # 邮件全文只用于本次提醒；进 brain.history 的只是短占位，
+                        # 后续每轮上下文都不再重复带全文（用户 2026-12-16 要求）。
+                        "brain_note": history_note,
                     }))
                 continue
             if cmd == "chat_input":
