@@ -46,13 +46,15 @@ DEFAULT_TOPIC_HELPER = APP_DIR / "dsh_topics.mjs"
 DEFAULT_TIMEOUT_SEC = 1800
 DEFAULT_TOPIC_LIMIT = 30
 DEFAULT_TOPIC_CHARS = 160
-FEUDAL3D_LOCAL_LINK = "http://localhost:5173/feudal3d?project="
+FEUDAL3D_LOCAL_LINK = "http://192.168.1.230:5173/feudal3d?project="
 FEUDAL3D_LOCAL_LINK_HINT = (
     "\n附：如果用户要的是本机 Feudal3D 模型/项目的可打开链接，除了远端 Gitee 仓库，"
-    "再给一条本机直接打开的链接：\n"
+    "再给一条局域网可直接打开的链接：\n"
     f"{FEUDAL3D_LOCAL_LINK}<URL 编码后的 .f3d.json 绝对路径>\n"
-    "（工作助手 5173 的 Feudal3D 页，本机常开；路径用 encodeURIComponent 编码；"
-    "模型文件在 E:\\code\\feudal3d 里自己找。）\n"
+    "（工作助手 5173 的 Feudal3D 页，本机常开；当前 WLAN IP 192.168.1.230，"
+    "变了用 ipconfig 查 WLAN IPv4；路径用 encodeURIComponent 编码；"
+    "模型文件在 E:\\code\\feudal3d 里自己找。同机看也可以用 "
+    "http://localhost:5173/feudal3d?project=...。）\n"
 )
 
 # 本机 chat-proxy 别掺和系统代理
