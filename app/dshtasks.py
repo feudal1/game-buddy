@@ -46,6 +46,14 @@ DEFAULT_TOPIC_HELPER = APP_DIR / "dsh_topics.mjs"
 DEFAULT_TIMEOUT_SEC = 1800
 DEFAULT_TOPIC_LIMIT = 30
 DEFAULT_TOPIC_CHARS = 160
+FEUDAL3D_LOCAL_LINK = "http://localhost:5173/?initialTab=feudal3d&view=assembly&project="
+FEUDAL3D_LOCAL_LINK_HINT = (
+    "\n附：如果用户要的是本机 Feudal3D 模型/项目的可打开链接，除了远端 Gitee 仓库，"
+    "再给一条本机直接打开的链接：\n"
+    f"{FEUDAL3D_LOCAL_LINK}<URL 编码后的 .f3d.json 绝对路径>\n"
+    "（工作助手 5173 的 Feudal3D 页，本机常开；路径用 encodeURIComponent 编码；"
+    "模型文件在 E:\\code\\feudal3d 里自己找。）\n"
+)
 
 # 本机 chat-proxy 别掺和系统代理
 _OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -93,6 +101,7 @@ def build_dispatch_prompt(task: str) -> str:
         "4. 自己完成，不要再把任务转派给 OpenCode 或其他代理。\n"
         "5. 做完把结果写成中文一两段口语（会由陪玩 AI 原样转述给用户，所以要有结论、"
         "说清做了什么、还需不需要后续；别用 markdown 列表，别只回「已处理」）。\n"
+        + FEUDAL3D_LOCAL_LINK_HINT
     )
 
 
@@ -104,6 +113,7 @@ def build_resume_prompt(task: str) -> str:
         "优先直接用本会话里已有的信息回答，不要重复搜索/验证；需要动手时再动手。"
         "在这个会话里自己完成，不要再转派给 OpenCode；做完用中文一两段口语给结论，"
         "说清结果/链接/做了什么/还要不要后续；别用 markdown 列表，别只回「已处理」。）"
+        + FEUDAL3D_LOCAL_LINK_HINT
     )
 
 
