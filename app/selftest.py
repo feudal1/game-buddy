@@ -1204,9 +1204,11 @@ def main() -> None:
     # DSH 派遣规则随配置开关；关掉时 system 里不该出现
     import config as _dsh_cfgmod
 
-    assert any(p["key"] == "dsh_rules"
-               for p in BuddyBrain(url, "测试人设")._system_parts(None))
-    assert not any(p["key"] == "dsh_rules"
+    _dsh_parts = BuddyBrain(url, "测试人设")._system_parts(None)
+    assert any(p["key"] == "dsh_rules" for p in _dsh_parts)
+    assert any(p["key"] == "recall_rules" and "<dsh>" in p["text"] for p in _dsh_parts), \
+        "用户让回忆时 AI 要能派 DSH 翻历史记录"
+    assert not any(p["key"] in ("dsh_rules", "recall_rules")
                    for p in BuddyBrain(url, "测试人设", dsh_context=False)._system_parts(None))
     assert _dsh_cfgmod.dsh_buddy_context_enabled({"dsh_buddy": {"context": False}}) is False
     assert _dsh_cfgmod.dsh_buddy_context_enabled({"dsh_buddy": {"context": True}}) is True
@@ -1646,82 +1648,24 @@ def main() -> None:
             None, None, prefer_chat_proxy=True)
     assert auto_stub.brain.history == [], auto_stub.brain.history
 
-    # 回忆模式：默认关 + 历史取样 + 归档 + 派发规则 + 开关只写 recall_mode 一个键
-    import random
-
+    # 历史记录：没有回忆模式开关/关键词检索；用户让 AI 回忆时它自己派 <dsh> 翻旧记录
     import recall
 
-    assert _cfgmod.DEFAULTS["recall_mode"] is False, "回忆模式必须默认关闭"
-    old_recall_paths = (recall.CHAT_LOG, recall.AUTOSHOTS_HISTORY, recall.ARCHIVE)
-    old_cfg_path = _cfgmod.CONFIG_PATH
+    assert "recall_mode" not in _cfgmod.DEFAULTS, "不做回忆模式开关"
+    assert not hasattr(gb_main.BuddyApp, "_set_recall_mode"), "没有回忆模式开关"
+    assert not hasattr(recall, "maybe_search_block") and \
+        not hasattr(recall, "build_topic_block"), "不做关键词检索/自动塞摘录"
+    rule = recall.dispatch_rule()
+    assert "<dsh>" in rule and "chat_history.jsonl" in rule and \
+        "recall_history.jsonl" in rule, rule
     with TemporaryDirectory() as rtd:
-        rp = Path(rtd)
-        recall.CHAT_LOG = rp / "chat_history.jsonl"
-        recall.AUTOSHOTS_HISTORY = rp / "autoshots" / "history.json"
-        recall.ARCHIVE = rp / "recall_history.jsonl"
-        recall.AUTOSHOTS_HISTORY.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            recall.clear_recent()
-            old_stamp = time.strftime("%Y-%m-%d %H:%M:%S",
-                                      time.localtime(time.time() - 3 * 86400))
-            fresh_stamp = time.strftime("%Y-%m-%d %H:%M:%S",
-                                        time.localtime(time.time() - 30))
-            rows = [
-                {"time": old_stamp, "role": "我",
-                 "text": "上次我们聊到的那部电影，后来看了吗？"},
-                {"time": old_stamp, "role": "AI",
-                 "text": "先生之前提过的电影，我很期待呢。"},
-                {"time": fresh_stamp, "role": "我",
-                 "text": "刚刚这句还热乎着，不能当过去的回忆翻出来"},
-            ]
-            recall.CHAT_LOG.write_text(
-                "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows),
-                encoding="utf-8")
-            recall.AUTOSHOTS_HISTORY.write_text(json.dumps([
-                {"time": old_stamp, "zh": "先生，B站上有人回复了关于电视的那条评论哦。",
-                 "ja": "x", "game": "闲时·看屏幕"},
-                # 同一句回复在记录页又出现一次（时间差几秒）→ 去重只留一条
-                {"time": old_stamp, "zh": "先生之前提过的电影，我很期待呢。",
-                 "ja": "x", "game": "闲时·看屏幕"},
-            ], ensure_ascii=False), encoding="utf-8")
-
-            records = recall.load_records()
-            assert len(records) == 4 and len({r["text"] for r in records}) == 4, records
-            block = recall.build_topic_block(count=2, rng=random.Random(1))
-            assert "[回忆模式]" in block and old_stamp in block, block
-            assert "刚刚这句还热乎着" not in block, "1 小时内的记录不算过去"
-            assert "电影" in block or "电视" in block, block
-            block2 = recall.build_topic_block(count=2, rng=random.Random(2))
-            assert block2 and "[回忆模式]" in block2, block2
-            # 回忆模式不做关键词检索：翻旧记录由陪玩 AI 自己用 <dsh> 派任务
-            rule = recall.dispatch_rule()
-            assert "<dsh>" in rule and "chat_history.jsonl" in rule, rule
-            assert not hasattr(recall, "maybe_search_block"), "不做关键词检索"
-            recall.append_archive("AI", "归档测试条目", old_stamp)
-            recall.append_archive("🖼", "表情不该归档", old_stamp)
-            archived = recall.ARCHIVE.read_text(encoding="utf-8")
-            assert "归档测试条目" in archived and "表情不该归档" not in archived
-
-            class _RecallStub:
-                def __init__(self):
-                    self._recall_mode = False
-                    self.cfg = {}
-                    self.ui = types.SimpleNamespace(put=lambda *_a, **_k: None)
-
-            stub = _RecallStub()
-            assert gb_main.BuddyApp._recall_topic_block(stub) == ""
-            stub._recall_mode = True
-            assert "[回忆模式]" in gb_main.BuddyApp._recall_topic_block(stub)
-            _cfgmod.CONFIG_PATH = rp / "cfg.json"
-            _cfgmod.CONFIG_PATH.write_text('{"ai_buddy": true}', encoding="utf-8")
-            gb_main.BuddyApp._set_recall_mode(stub, True)
-            assert stub._recall_mode is True and stub.cfg["recall_mode"] is True
-            assert json.loads(_cfgmod.CONFIG_PATH.read_text(encoding="utf-8")) == \
-                {"ai_buddy": True, "recall_mode": True}, "只回写 recall_mode，不写默认值"
-        finally:
-            recall.CHAT_LOG, recall.AUTOSHOTS_HISTORY, recall.ARCHIVE = old_recall_paths
-            recall.clear_recent()
-            _cfgmod.CONFIG_PATH = old_cfg_path
+        archive = Path(rtd) / "recall_history.jsonl"
+        recall.append_archive("AI", "归档测试条目", "2026-12-17 10:00:00", path=archive)
+        recall.append_archive("我", "用户说的话", "2026-12-17 10:00:05", path=archive)
+        recall.append_archive("🖼", "表情不该归档", "2026-12-17 10:00:06", path=archive)
+        rows = [json.loads(line) for line in
+                archive.read_text(encoding="utf-8").splitlines()]
+        assert [row["role"] for row in rows] == ["AI", "我"], rows
 
     print("SELFTEST OK")
 
