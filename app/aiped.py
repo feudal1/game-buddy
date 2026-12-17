@@ -430,9 +430,10 @@ def _handle_state_locked(buddy, state: dict) -> dict:
     if getattr(buddy, "_recall_mode", False):
         try:
             import recall
-            if has_user:
-                recall_extra = recall.maybe_search_block(user_text)
-            else:
+            rules = (recall.dispatch_rule()
+                     if getattr(buddy, "_dsh_buddy_context", False) else "")
+            topic = ""
+            if not has_user:
                 event_types = {e.get("type") for e in (state.get("events") or [])
                                if isinstance(e, dict)}
                 # 只有「没事发生、主动找话说」的轮次才翻旧话题；战况/受伤/上下车等
@@ -440,7 +441,8 @@ def _handle_state_locked(buddy, state: dict) -> dict:
                 if not (event_types & {
                         "damage", "ped_down", "board_vehicle", "exit_vehicle",
                         "too_close", "vehicle_close", "game_event"}):
-                    recall_extra = recall.build_topic_block(count=3, remember=True)
+                    topic = recall.build_topic_block(count=3, remember=True)
+            recall_extra = (rules + topic).strip()
         except Exception as e:  # noqa: BLE001
             _log(f"aiped 回忆模式失败: {e}")
     images = [image for _, image in pending if image] or None

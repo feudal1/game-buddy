@@ -7,15 +7,14 @@
 
 默认不开启；只有 main 开启回忆模式时，才会：
   - 把「过去记录摘选」塞进主动聊天的提示词（build_topic_block）
-  - 用户主动对话时按关键词检索旧记录（maybe_search_block；带「还记得/之前/上次…」
-    时放宽命中门槛，普通聊天也做低权重暗检索）
+  - 陪玩 AI 想翻旧记录时自己用 <dsh> 派任务出去查（dispatch_rule 给这段规则，
+    本模块不做关键词匹配/自动检索）
   - 往持久归档追加新的对话行（append_archive）
 """
 from __future__ import annotations
 
 import json
 import random
-import re
 import threading
 import time
 from datetime import datetime
@@ -32,17 +31,6 @@ MAX_AGE_DAYS = 90         # 太久远的记录不翻
 MIN_CHARS = 8             # 太短（“好的”“在吗”）不当话题
 MAX_SNIPPET_CHARS = 90    # 每段摘录上限（提示词别太长）
 RECENT_KEEP = 36          # 最近用过的摘录，避免反复念同一段
-CUE_WORDS = (
-    "还记得", "记得吗", "以前", "之前", "上次", "过去", "回忆", "曾经",
-    "聊过", "那天", "那时", "当时",
-)
-# 检索关键词时去掉的常见词，避免每个片段都出现的大词冲淡结果
-STOP_TERMS = {
-    "我们", "你们", "他们", "她们", "之前", "以前", "上次", "过去", "回忆", "记得",
-    "还记", "得吗", "曾经", "聊过", "那天", "那时", "当时", "什么", "怎么", "你还",
-    "得我", "过的", "的事", "事情", "时候", "说的是", "这个", "那个", "就是", "还是",
-    "可以", "不是", "没有", "一个", "一样", "知道", "觉得",
-}
 
 _RECENT: list[str] = []
 _RECENT_LOCK = threading.Lock()
@@ -227,69 +215,21 @@ def build_topic_block(count: int = 3, *, rng=None, now: float | None = None,
     )
 
 
-def _terms(query: str) -> set[str]:
-    q = str(query or "").lower()
-    for word in CUE_WORDS:
-        q = q.replace(word, " ")
-    terms: set[str] = set()
-    for word in re.findall(r"[a-z0-9_]{2,}", q):
-        terms.add(word)
-    for run in re.findall(r"[\u4e00-\u9fff]+", q):
-        for i in range(len(run) - 1):
-            bigram = run[i:i + 2]
-            if bigram not in STOP_TERMS:
-                terms.add(bigram)
-    return terms
+def dispatch_rule() -> str:
+    """回忆模式开着时给 BuddyBrain 的规则：翻旧记录交给 <dsh> 派发。
 
-
-def search_records(query: str, limit: int = 5, *, now: float | None = None,
-                   min_score: int = 0) -> list[dict]:
-    """按关键词（中文二元组 + 英文/数字词，覆盖次数计分）找过去的相关记录。"""
-    terms = _terms(query)
-    if not terms:
-        return []
-    now_ts = time.time() if now is None else float(now)
-    scored: list[tuple[int, float, dict]] = []
-    for rec in _timestamped(now_ts):
-        text = rec["text"]
-        if len(text) < MIN_CHARS:
-            continue
-        age = now_ts - rec["ts"]
-        if age < 0 or age > MAX_AGE_DAYS * 86400:
-            continue
-        score = sum(text.count(term) for term in terms)
-        if score > 0 and score >= min_score:
-            scored.append((score, rec["ts"], rec))
-    scored.sort(key=lambda item: (item[0], item[1]), reverse=True)
-    return [rec for _score, _ts, rec in scored[: max(1, int(limit or 1))]]
-
-
-def build_search_block(query: str, limit: int = 5, *, now: float | None = None,
-                       min_score: int = 0) -> str:
-    """用户在聊天里提到旧事时的检索结果块；没命中返回空串。"""
-    hits = search_records(query, limit, now=now, min_score=min_score)
-    if not hits:
-        return ""
-    lines = []
-    for rec in hits:
-        label = "主人" if rec["role"] == "我" else "陪玩"
-        lines.append(f"- {rec['time']} {label}：{_clip(rec['text'])}")
-    return (
-        "\n\n[回忆模式] 已开启。从过去的记录里搜到这些可能相关的片段：\n"
-        + "\n".join(lines) + "\n"
-        "需要时和当前话题自然结合；没用到就别硬提，不要逐字念记录。"
-    )
-
-
-def maybe_search_block(text: str, *, now: float | None = None) -> str:
-    """聊天时按消息关键词检索旧记录。
-
-    带「还记得/之前/上次…」这类回忆口气时降低命中门槛（一个关键词就认）；
-    普通聊天也做暗检索，但至少命中两处才注入，避免把无关旧话硬塞给模型。
-    已经带 [回忆模式] 块的消息不重复检索。
+    本模块不做关键词匹配/自动检索；AI 想翻旧账时自己决定派任务，
+    子代理直接读本机历史文件后回报，再由陪玩 AI 口语转述。
     """
-    s = str(text or "")
-    if not s or "[回忆模式]" in s:
-        return ""
-    cue = any(word in s for word in CUE_WORDS)
-    return build_search_block(s, now=now, min_score=1 if cue else 2)
+    return (
+        "\n\n[回忆模式] 已开启。需要翻过去的聊天记录找话题、或核对以前聊过的事时，"
+        "直接把这件事写成 <dsh>任务描述</dsh> 派给 DeepSeek Harness，让子代理自己去翻，"
+        "不要自己猜。它可以直接读本机 "
+        "E:/code/game-buddy/app/chat_history.jsonl、"
+        "E:/code/game-buddy/app/recall_history.jsonl（有的话）和 "
+        "E:/code/game-buddy/app/autoshots/history.json；"
+        "任务里说清要找什么，让它挑一件具体的事并带上时间和原文摘要回来就行。"
+        "比如 <dsh>翻看 E:/code/game-buddy/app 下过去的聊天记录，"
+        "找出主人以前聊过的一件具体的事，简要说明时间、内容和适合现在提起的点</dsh>。"
+        "标签不显示也不朗读；DSH 回报后用口语自然带出，别逐字念文件。"
+    )

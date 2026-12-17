@@ -232,7 +232,7 @@ class BuddyApp:
         self._dsh_buddy_context = cfgmod.dsh_buddy_context_enabled(self.cfg)
         self._mari_sticker_enabled = cfgmod.mari_sticker_enabled(self.cfg)
         # 回忆模式（默认关）：开启后主动聊天会翻过去的记录找话题；
-        # 用户主动对话时也按消息关键词检索旧记录（带「还记得/之前/上次…」时放宽门槛）。
+        # 想翻旧账时由陪玩 AI 自己用 <dsh> 派任务去查，不在本地按关键词检索。
         self._recall_mode = bool(self.cfg.get("recall_mode", False))
         self.brain = BuddyBrain(
             self.cfg["chat_url"],
@@ -1314,8 +1314,8 @@ class BuddyApp:
         """回忆模式开关（对话窗勾选框 / 8796 {"cmd":"recall_mode"}）。
 
         默认关（config.DEFAULTS.recall_mode=False）。开 = 主动聊天会翻过去的
-        聊天记录找话题、对话里提到旧事可按关键词检索；关 = 完全不读旧记录、
-        也不往 recall_history.jsonl 写新行。只回写 recall_mode 一个键。
+        聊天记录找话题、想翻旧事时由陪玩 AI 自己用 <dsh> 派任务去查（不按关键词）；
+        关 = 完全不读旧记录、也不往 recall_history.jsonl 写新行。只回写 recall_mode 一个键。
         """
         on = bool(on)
         self._recall_mode = on
@@ -2089,13 +2089,11 @@ class BuddyApp:
                     use_history: bool = True) -> str:
         chat_meta: dict = {}
         recall_extra = ""
-        if manual and getattr(self, "_recall_mode", False):
-            try:
-                # 只有用户主动对话里才按关键词检索；主动聊天的 [回忆模式] 块
-                # 在各自的 prompt 里已经拼好，这里不再重复检索。
-                recall_extra = recall.maybe_search_block(text)
-            except Exception as e:  # noqa: BLE001
-                log(f"回忆模式检索失败: {e}")
+        if manual and getattr(self, "_recall_mode", False) \
+                and getattr(self, "_dsh_buddy_context", False):
+            # 回忆模式开着时，想翻旧记录由陪玩 AI 自己用 <dsh> 派任务去查
+            # （不在本地按关键词检索）；这里只给它这段派发规则。
+            recall_extra = recall.dispatch_rule()
         brain_kwargs: dict = {
             "images": images, "origin": origin, "meta_out": chat_meta,
             "use_history": use_history,

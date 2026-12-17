@@ -1646,7 +1646,7 @@ def main() -> None:
             None, None, prefer_chat_proxy=True)
     assert auto_stub.brain.history == [], auto_stub.brain.history
 
-    # 回忆模式：默认关 + 历史取样/检索 + 归档 + 开关只写 recall_mode 一个键
+    # 回忆模式：默认关 + 历史取样 + 归档 + 派发规则 + 开关只写 recall_mode 一个键
     import random
 
     import recall
@@ -1693,12 +1693,10 @@ def main() -> None:
             assert "电影" in block or "电视" in block, block
             block2 = recall.build_topic_block(count=2, rng=random.Random(2))
             assert block2 and "[回忆模式]" in block2, block2
-            assert recall.maybe_search_block("普通聊天没问题") == ""
-            search = recall.maybe_search_block("还记得那部电影吗")
-            assert "电影" in search and "[回忆模式]" in search, search
-            search2 = recall.maybe_search_block("那部电影叫什么来着")
-            assert "电影" in search2 and "[回忆模式]" in search2, search2
-            assert recall.maybe_search_block("[回忆模式]还记得电影") == ""
+            # 回忆模式不做关键词检索：翻旧记录由陪玩 AI 自己用 <dsh> 派任务
+            rule = recall.dispatch_rule()
+            assert "<dsh>" in rule and "chat_history.jsonl" in rule, rule
+            assert not hasattr(recall, "maybe_search_block"), "不做关键词检索"
             recall.append_archive("AI", "归档测试条目", old_stamp)
             recall.append_archive("🖼", "表情不该归档", old_stamp)
             archived = recall.ARCHIVE.read_text(encoding="utf-8")
