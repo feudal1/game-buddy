@@ -325,7 +325,8 @@ class BuddyBrain:
             self.history.clear()
             self._epoch = time.monotonic()
 
-    def _system_parts(self, state: dict | None) -> list[dict]:
+    def _system_parts(self, state: dict | None,
+                      extra_system: str = "") -> list[dict]:
         parts: list[dict] = []
 
         def add(key: str, label: str, text: str) -> None:
@@ -343,6 +344,10 @@ class BuddyBrain:
         add("voice_style", "角色口风", self.voice_style)
         if state:
             add("game_state", "实时战况", f"\n\n[实时战况] {state_summary_for(state)}")
+        if extra_system:
+            # 回忆模式：main/aiped 按需传入的过去记录摘选或检索结果，
+            # 只在本轮 system 里出现，不进 history、不常驻。
+            add("recall", "回忆模式", extra_system)
         try:
             from musicctl import now_playing_brief
             music = now_playing_brief()
@@ -426,10 +431,12 @@ class BuddyBrain:
         origin: str = "",
         meta_out: dict | None = None,
         use_history: bool = True,
+        extra_system: str = "",
     ) -> str:
         with self._lock:
             return self._chat_unlocked(user_text, state, images=images, origin=origin,
-                                       meta_out=meta_out, use_history=use_history)
+                                       meta_out=meta_out, use_history=use_history,
+                                       extra_system=extra_system)
 
     def _chat_unlocked(
         self,
@@ -439,6 +446,7 @@ class BuddyBrain:
         origin: str = "",
         meta_out: dict | None = None,
         use_history: bool = True,
+        extra_system: str = "",
     ) -> str:
         """发一轮对话，返回回复文本；失败抛 AIOnlineError。
 
@@ -464,7 +472,7 @@ class BuddyBrain:
             }
         else:
             user_msg = {"role": "user", "content": input_text + _FORMAT_TAIL}
-        system_parts = self._system_parts(state)
+        system_parts = self._system_parts(state, extra_system)
         system_text = "".join(str(p.get("text") or "") for p in system_parts)
         history_slice = self.history[-HISTORY_KEEP:] if use_history else []
         messages = (

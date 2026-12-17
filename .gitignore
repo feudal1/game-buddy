@@ -12,6 +12,7 @@ app/diag.out
 plugin/_build/
 app/autoshots/
 app/chat_history.jsonl
+app/recall_history.jsonl
 app/devinwatch_state.json
 app/devinwatch_status.json
 app/devinwatch.log

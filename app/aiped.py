@@ -426,6 +426,23 @@ def _handle_state_locked(buddy, state: dict) -> dict:
         need = False
     if not need:
         return {"say": "", "commands": []}
+    recall_extra = ""
+    if getattr(buddy, "_recall_mode", False):
+        try:
+            import recall
+            if has_user:
+                recall_extra = recall.maybe_search_block(user_text)
+            else:
+                event_types = {e.get("type") for e in (state.get("events") or [])
+                               if isinstance(e, dict)}
+                # 只有「没事发生、主动找话说」的轮次才翻旧话题；战况/受伤/上下车等
+                # 事件轮照旧先回应眼前的事。
+                if not (event_types & {
+                        "damage", "ped_down", "board_vehicle", "exit_vehicle",
+                        "too_close", "vehicle_close", "game_event"}):
+                    recall_extra = recall.build_topic_block(count=3, remember=True)
+        except Exception as e:  # noqa: BLE001
+            _log(f"aiped 回忆模式失败: {e}")
     images = [image for _, image in pending if image] or None
     # Longer user input gets fresh visual context; autonomous speech only after
     # more than three minutes since the previous reply (including initial turn).
@@ -450,10 +467,12 @@ def _handle_state_locked(buddy, state: dict) -> dict:
         else:
             user_text += "\n[当前游戏截图] 把清晰可见的画面和界面文字当作补充，无法确认的不要猜。"
     chat_meta: dict = {}
+    chat_kwargs: dict = {"images": images, "origin": f"游戏内人物/{source}",
+                         "meta_out": chat_meta}
+    if recall_extra:
+        chat_kwargs["extra_system"] = recall_extra
     try:
-        reply = buddy.brain.chat(user_text, images=images,
-                                 origin=f"游戏内人物/{source}",
-                                 meta_out=chat_meta)
+        reply = buddy.brain.chat(user_text, **chat_kwargs)
     except AIOnlineError as e:
         _log(f"aiped 对话失败: {e}")
         return {"say": "", "commands": []}

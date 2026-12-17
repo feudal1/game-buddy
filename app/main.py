@@ -42,6 +42,7 @@ from tts import Speaker
 from watcher import Watcher
 
 import autoshots
+import recall
 
 GB_PORT = 8796
 IDLE_LOOK_LABEL = "闲时·看屏幕"  # 记录页标签 / autochat 任务标记（清 _idle_busy 也认它）
@@ -230,6 +231,9 @@ class BuddyApp:
         )
         self._dsh_buddy_context = cfgmod.dsh_buddy_context_enabled(self.cfg)
         self._mari_sticker_enabled = cfgmod.mari_sticker_enabled(self.cfg)
+        # 回忆模式（默认关）：开启后主动聊天会翻过去的记录找话题；
+        # 用户主动对话时也按消息关键词检索旧记录（带「还记得/之前/上次…」时放宽门槛）。
+        self._recall_mode = bool(self.cfg.get("recall_mode", False))
         self.brain = BuddyBrain(
             self.cfg["chat_url"],
             self.cfg["persona"],
@@ -328,6 +332,13 @@ class BuddyApp:
             command=self._on_buddy_check,
             font=("Microsoft YaHei", 9), anchor="w",
         ).pack(side="left")
+        self._recall_var = tk.BooleanVar(
+            value=bool(self.cfg.get("recall_mode", False)))
+        tk.Checkbutton(
+            ctl_bar, text="回忆模式", variable=self._recall_var,
+            command=self._on_recall_check,
+            font=("Microsoft YaHei", 9), anchor="w",
+        ).pack(side="left", padx=(8, 0))
         tk.Label(ctl_bar, text="闲时看：", fg="#555",
                  font=("Microsoft YaHei", 9)).pack(side="left", padx=(10, 2))
         self._watch_var = tk.StringVar()
@@ -676,6 +687,7 @@ class BuddyApp:
         summary = state_summary_for(self._snapshot())
         if summary:
             prompt += f"\n\n[实时战况] {summary}"
+        prompt += self._recall_topic_block()
         self.jobs.put(("autochat", {
             "text": prompt, "img": img, "label": "进场",
             "record_presence": False,
@@ -729,6 +741,7 @@ class BuddyApp:
         self.hint_label.config(text=hint)
         # 控件行回显最新状态：勾选框跟 _ai_buddy（任务栏也可能刚切过），下拉框重列窗口
         self._buddy_var.set(self._ai_buddy)
+        self._recall_var.set(self._recall_mode)
         self._refresh_watch_choices()
         w, h = 640, 490
         x = (self.win.winfo_screenwidth() - w) // 2
@@ -757,6 +770,7 @@ class BuddyApp:
         except Exception:  # noqa: BLE001
             status = None
         self._buddy_var.set(self._ai_buddy)  # 开窗期间任务栏切的也同步到勾选框
+        self._recall_var.set(self._recall_mode)
         try:
             from snip import game_window
             if (game_window() is not None) != self._watch_gw_on:
@@ -781,6 +795,10 @@ class BuddyApp:
     def _on_buddy_check(self) -> None:
         """对话窗顶部「AI陪玩」勾选框：同 8796 {"cmd":"ai_buddy"} / 任务栏开关一路。"""
         self._set_ai_buddy(bool(self._buddy_var.get()))
+
+    def _on_recall_check(self) -> None:
+        """对话窗顶部「回忆模式」勾选框：同 8796 {"cmd":"recall_mode"} 一路。"""
+        self._set_recall_mode(bool(self._recall_var.get()))
 
     def _on_watch_pick(self, _e=None) -> None:
         """对话窗「闲时看」下拉框：选哪个应用窗口给AI看；选「整个屏幕」恢复全屏截。
@@ -895,6 +913,10 @@ class BuddyApp:
                     item["source"] = source  # gta5-story/fivem/…，网页端按此过滤
                 with self._chat_history_path.open("a", encoding="utf-8") as stream:
                     stream.write(json.dumps(item, ensure_ascii=False) + "\n")
+                if getattr(self, "_recall_mode", False):
+                    # 回忆模式开启期间额外持久归档：对话窗在进/退游戏时会清空，
+                    # 归档保留下来供以后翻旧话题（关闭回忆模式时不写）。
+                    recall.append_archive(role, text, stamp, source)
                 try:
                     import mobilefanout
 
@@ -1163,6 +1185,7 @@ class BuddyApp:
         summary = state_summary_for(self._snapshot())
         if summary:
             prompt += f"\n\n[实时战况] {summary}"
+        prompt += self._recall_topic_block()
         self.jobs.put(("autochat", {
             "text": prompt,
             "img": img,
@@ -1286,6 +1309,36 @@ class BuddyApp:
         self._last_look_at = time.time()
         self._reschedule()
         log(f"陪玩频率: 用户说话 → 间隔 {fmt_gap(old)} → {fmt_gap(new)}")
+
+    def _set_recall_mode(self, on: bool, *, persist: bool = True) -> None:
+        """回忆模式开关（对话窗勾选框 / 8796 {"cmd":"recall_mode"}）。
+
+        默认关（config.DEFAULTS.recall_mode=False）。开 = 主动聊天会翻过去的
+        聊天记录找话题、对话里提到旧事可按关键词检索；关 = 完全不读旧记录、
+        也不往 recall_history.jsonl 写新行。只回写 recall_mode 一个键。
+        """
+        on = bool(on)
+        self._recall_mode = on
+        self.cfg["recall_mode"] = on
+        recall.clear_recent()
+        if persist:
+            try:
+                cfgmod.save_key("recall_mode", on)
+            except (OSError, ValueError) as e:
+                log(f"回忆模式开关没存进 config.json（本次运行仍生效）: {e}")
+        log(f"回忆模式: {'开' if on else '关'}")
+        self.ui.put(("notice", "回忆模式已开启（主动聊天会翻旧记录找话题）" if on
+                      else "回忆模式已关闭"))
+
+    def _recall_topic_block(self, count: int = 3) -> str:
+        """主动聊天用的 [回忆模式] 提示块；关闭时或没历史返回空串。"""
+        if not getattr(self, "_recall_mode", False):
+            return ""
+        try:
+            return recall.build_topic_block(count=count, remember=True)
+        except Exception as e:  # noqa: BLE001
+            log(f"回忆模式取样失败: {e}")
+            return ""
 
     def _set_ai_buddy(self, on: bool, *, persist: bool = True) -> None:
         """AI陪玩开关（8796 {"cmd":"ai_buddy"} ← 任务栏按钮）：关 = 自动巡视 + 闲时看一眼都停，热键照常。
@@ -1411,6 +1464,7 @@ class BuddyApp:
             + ("一次回复写 2～3 组。" if self._idle_fixed_gap and not self._game_online()
                else "一次回复最多四组。")
         ) + self.voice_style
+        prompt += self._recall_topic_block()
         self.jobs.put(("autochat", {
             "text": prompt, "img": img, "label": IDLE_LOOK_LABEL,
             "record_presence": False,
@@ -1452,6 +1506,7 @@ class BuddyApp:
             "输出双语行对：每段一组——「日：」开头写日语台词短句（供语音朗读），"
             "下一行「中：」开头写它的中文字幕翻译；一次回复最多四组。"
         ) + self.voice_style
+        prompt += self._recall_topic_block()
         self.jobs.put(("autochat", {
             "text": prompt, "img": img, "label": IDLE_LOOK_LABEL,
             "record_presence": False,
@@ -1591,6 +1646,7 @@ class BuddyApp:
             gap = ped_status["gap_sec"]
             return {
                 "ai_buddy": self._ai_buddy, "game_online": True,
+                "recall_mode": self._recall_mode,
                 "screen_awake": self._screen_awake,
                 "busy": ped_status["busy"] or self._ai_busy > 0,
                 **speech,
@@ -1616,6 +1672,7 @@ class BuddyApp:
             activity = "low"
         return {
             "ai_buddy": self._ai_buddy,
+            "recall_mode": self._recall_mode,
             "game_online": game_online,
             "screen_awake": self._screen_awake,
             "busy": self._idle_busy or self._ai_busy > 0,
@@ -1992,7 +2049,8 @@ class BuddyApp:
         if self.pending_events:
             events, self.pending_events = self.pending_events, []
             return "（战况）" + "；".join(events)
-        return "（接着聊）结合最新战况自然接三四段，别重复刚才说过的内容"
+        return ("（接着聊）结合最新战况自然接三四段，别重复刚才说过的内容"
+                + self._recall_topic_block())
 
     def _game_online(self) -> bool:
         if self.mhw is not None and self.mhw.is_online():
@@ -2030,11 +2088,23 @@ class BuddyApp:
                     reply_ctx: dict | None = None,
                     use_history: bool = True) -> str:
         chat_meta: dict = {}
+        recall_extra = ""
+        if manual and getattr(self, "_recall_mode", False):
+            try:
+                # 只有用户主动对话里才按关键词检索；主动聊天的 [回忆模式] 块
+                # 在各自的 prompt 里已经拼好，这里不再重复检索。
+                recall_extra = recall.maybe_search_block(text)
+            except Exception as e:  # noqa: BLE001
+                log(f"回忆模式检索失败: {e}")
+        brain_kwargs: dict = {
+            "images": images, "origin": origin, "meta_out": chat_meta,
+            "use_history": use_history,
+        }
+        if recall_extra:
+            brain_kwargs["extra_system"] = recall_extra
         try:
             self._ai_busy += 1
-            reply = self.brain.chat(text, self._snapshot(), images=images,
-                                    origin=origin, meta_out=chat_meta,
-                                    use_history=use_history)
+            reply = self.brain.chat(text, self._snapshot(), **brain_kwargs)
         except AIOnlineError as e:
             log(f"AI 离线: {e}")
             if not self.ai_offline_shown:
@@ -2458,6 +2528,12 @@ class BuddyApp:
                 # 任务栏「AI陪玩」按钮：{"cmd":"ai_buddy","on":true/false}，不带 on = 反转
                 on = msg.get("on")
                 self._set_ai_buddy(not self._ai_buddy if on is None else bool(on))
+                continue
+            if cmd in ("recall_mode", "recall"):
+                # 回忆模式开关：{"cmd":"recall_mode","on":true/false}，不带 on = 反转；
+                # 默认关。只写 config 的 recall_mode 一个键。
+                on = msg.get("on")
+                self._set_recall_mode(not self._recall_mode if on is None else bool(on))
                 continue
             if cmd == "activity":
                 # 任务栏「活跃度」弹窗：{"cmd":"activity","level":"high|medium|low"}（旧 auto 按中挡）

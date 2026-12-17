@@ -1646,6 +1646,85 @@ def main() -> None:
             None, None, prefer_chat_proxy=True)
     assert auto_stub.brain.history == [], auto_stub.brain.history
 
+    # 回忆模式：默认关 + 历史取样/检索 + 归档 + 开关只写 recall_mode 一个键
+    import random
+
+    import recall
+
+    assert _cfgmod.DEFAULTS["recall_mode"] is False, "回忆模式必须默认关闭"
+    old_recall_paths = (recall.CHAT_LOG, recall.AUTOSHOTS_HISTORY, recall.ARCHIVE)
+    old_cfg_path = _cfgmod.CONFIG_PATH
+    with TemporaryDirectory() as rtd:
+        rp = Path(rtd)
+        recall.CHAT_LOG = rp / "chat_history.jsonl"
+        recall.AUTOSHOTS_HISTORY = rp / "autoshots" / "history.json"
+        recall.ARCHIVE = rp / "recall_history.jsonl"
+        recall.AUTOSHOTS_HISTORY.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            recall.clear_recent()
+            old_stamp = time.strftime("%Y-%m-%d %H:%M:%S",
+                                      time.localtime(time.time() - 3 * 86400))
+            fresh_stamp = time.strftime("%Y-%m-%d %H:%M:%S",
+                                        time.localtime(time.time() - 30))
+            rows = [
+                {"time": old_stamp, "role": "我",
+                 "text": "上次我们聊到的那部电影，后来看了吗？"},
+                {"time": old_stamp, "role": "AI",
+                 "text": "先生之前提过的电影，我很期待呢。"},
+                {"time": fresh_stamp, "role": "我",
+                 "text": "刚刚这句还热乎着，不能当过去的回忆翻出来"},
+            ]
+            recall.CHAT_LOG.write_text(
+                "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows),
+                encoding="utf-8")
+            recall.AUTOSHOTS_HISTORY.write_text(json.dumps([
+                {"time": old_stamp, "zh": "先生，B站上有人回复了关于电视的那条评论哦。",
+                 "ja": "x", "game": "闲时·看屏幕"},
+                # 同一句回复在记录页又出现一次（时间差几秒）→ 去重只留一条
+                {"time": old_stamp, "zh": "先生之前提过的电影，我很期待呢。",
+                 "ja": "x", "game": "闲时·看屏幕"},
+            ], ensure_ascii=False), encoding="utf-8")
+
+            records = recall.load_records()
+            assert len(records) == 4 and len({r["text"] for r in records}) == 4, records
+            block = recall.build_topic_block(count=2, rng=random.Random(1))
+            assert "[回忆模式]" in block and old_stamp in block, block
+            assert "刚刚这句还热乎着" not in block, "1 小时内的记录不算过去"
+            assert "电影" in block or "电视" in block, block
+            block2 = recall.build_topic_block(count=2, rng=random.Random(2))
+            assert block2 and "[回忆模式]" in block2, block2
+            assert recall.maybe_search_block("普通聊天没问题") == ""
+            search = recall.maybe_search_block("还记得那部电影吗")
+            assert "电影" in search and "[回忆模式]" in search, search
+            search2 = recall.maybe_search_block("那部电影叫什么来着")
+            assert "电影" in search2 and "[回忆模式]" in search2, search2
+            assert recall.maybe_search_block("[回忆模式]还记得电影") == ""
+            recall.append_archive("AI", "归档测试条目", old_stamp)
+            recall.append_archive("🖼", "表情不该归档", old_stamp)
+            archived = recall.ARCHIVE.read_text(encoding="utf-8")
+            assert "归档测试条目" in archived and "表情不该归档" not in archived
+
+            class _RecallStub:
+                def __init__(self):
+                    self._recall_mode = False
+                    self.cfg = {}
+                    self.ui = types.SimpleNamespace(put=lambda *_a, **_k: None)
+
+            stub = _RecallStub()
+            assert gb_main.BuddyApp._recall_topic_block(stub) == ""
+            stub._recall_mode = True
+            assert "[回忆模式]" in gb_main.BuddyApp._recall_topic_block(stub)
+            _cfgmod.CONFIG_PATH = rp / "cfg.json"
+            _cfgmod.CONFIG_PATH.write_text('{"ai_buddy": true}', encoding="utf-8")
+            gb_main.BuddyApp._set_recall_mode(stub, True)
+            assert stub._recall_mode is True and stub.cfg["recall_mode"] is True
+            assert json.loads(_cfgmod.CONFIG_PATH.read_text(encoding="utf-8")) == \
+                {"ai_buddy": True, "recall_mode": True}, "只回写 recall_mode，不写默认值"
+        finally:
+            recall.CHAT_LOG, recall.AUTOSHOTS_HISTORY, recall.ARCHIVE = old_recall_paths
+            recall.clear_recent()
+            _cfgmod.CONFIG_PATH = old_cfg_path
+
     print("SELFTEST OK")
 
 
